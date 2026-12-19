@@ -88,7 +88,11 @@ def named_scenarios(spec):
             "TokenExpired", {"event": "RefreshFailed", "requestId": 1},
             {"event": "RefreshSucceeded", "requestId": 4},
         ]},
-        {"scenario": "canceled-success-after-logout-new-request", "events": ["LoginSucceeded", "TokenExpired", "Logout", "Logout", "LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, {"event": "RefreshSucceeded", "requestId": 2}]},
+        {"scenario": "canceled-success-after-logout-new-request", "events": [
+            "LoginSucceeded", "TokenExpired", "Logout", "Logout", "LoginSucceeded", "TokenExpired",
+            {"event": "RefreshSucceeded", "requestId": 1},
+            {"event": "RefreshSucceeded", "requestId": 2}, "TokenExpired",
+        ]},
         {"scenario": "canceled-failure-after-logout-new-request", "events": ["LoginSucceeded", "TokenExpired", "Logout", "LoginSucceeded", "TokenExpired", {"event": "RefreshFailed", "requestId": 1}, {"event": "RefreshFailed", "requestId": 2}]},
         {"scenario": "logout-after-final-allocation-preserves-exhaustion", "nextRequestId": MAX_ID, "events": ["LoginSucceeded", "TokenExpired", "Logout", {"event": "RefreshSucceeded", "requestId": MAX_ID}, {"event": "RefreshFailed", "requestId": MAX_ID}, "LoginSucceeded", "TokenExpired"]},
         {"scenario": "old-success-after-new-request", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, {"event": "RefreshSucceeded", "requestId": 2}]},

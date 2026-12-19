@@ -53,6 +53,8 @@ bash scripts/async-mutation-test.sh          # 非同期ID guard/counter reset�
 
 [Issue #4 の実験記録](docs/experiments/async-id-comparison.md) では、下位 32 ビット比較と Double 比較による応答の誤受理を検証しています。
 
+[Issue #5 の実験記録](docs/experiments/async-counter.md) では、旧応答を無視した後の採番カウンタ破損を次の要求で検出できるか検証しています。
+
 Async TLCモデルはpendingの真偽とCURRENT/STALEの関係を有限化します。CURRENTは同じ論理session instanceへ届き、現在のpending IDと一致する応答を表します。ID数値やネイティブ実装の refinement はモデルに含みません。同期APIや応答処理は呼び出し側が直列化します。
 
 例として、Runnerはstdinの`{"scenarios":[{"scenario":"example","events":["LoginSucceeded","TokenExpired"]}]}`を読み、stdoutへ`{"traces":[...]}`を返します。Swift Runnerは`ios/.build/debug/TraceRunner`、Kotlin Runnerは`android/library/build/install/library/bin/library`です。
