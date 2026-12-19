@@ -4,15 +4,14 @@ These low-level snippets are evaluator inputs for contract v4. Native workers mu
 
 ## LOW LEVEL — Swift
 
-### INSERT this complete case
+### Refreshing Logout (Swift associated value)
 
-Insert this switch case before the general `.loginSucceeded, .logout, .tokenExpired` branch. No core source change is needed.
+Replacing the phase drops its associated ID. The retained-ID mutant injects a faulty observation at this boundary.
 
 <!-- fixture:ios/Sources/AsyncNativeContract/AsyncSession.swift -->
 ```swift
         case .logout where state == .refreshing:
-            state = .unauthenticated // PATCH_SITE_REFRESHING_LOGOUT_STATE
-            pendingRequestId = nil // PATCH_SITE_REFRESHING_LOGOUT_PENDING
+            phase = .unauthenticated // PATCH_SITE_REFRESHING_LOGOUT_STATE
             // PATCH_SITE_REFRESHING_LOGOUT_COUNTER_PRESERVED
             return result(effects: [.clearCredentials]) // PATCH_SITE_REFRESHING_LOGOUT_EFFECT
 ```

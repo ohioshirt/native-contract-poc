@@ -41,8 +41,27 @@ public struct AsyncTransitionResult: Equatable {
 /// Request IDs are unique only within that value's history. They are not globally unique
 /// and do not prove authenticity or identify which session should receive a response.
 public struct AsyncSession {
-    public private(set) var state: AuthState = .unauthenticated
-    public private(set) var pendingRequestId: Int64?
+    private enum Phase {
+        case unauthenticated
+        case authenticated
+        case refreshing(requestId: Int64)
+    }
+
+    private var phase: Phase = .unauthenticated
+
+    public var state: AuthState {
+        switch phase {
+        case .unauthenticated: .unauthenticated
+        case .authenticated: .authenticated
+        case .refreshing: .refreshing
+        }
+    }
+
+    public var pendingRequestId: Int64? {
+        guard case .refreshing(let id) = phase else { return nil }
+        return id
+    }
+
     public private(set) var nextRequestId: Int64?
 
     public init(nextRequestId: Int64 = 1) {
@@ -58,54 +77,37 @@ public struct AsyncSession {
             guard state == .refreshing, pendingRequestId == requestId else {
                 return result(effects: [])
             }
-            var reducer = AuthReducer(initialState: state)
-            let coreEvent: AuthEvent = switch event {
-            case .refreshSucceeded: .refreshSucceeded
-            case .refreshFailed: .refreshFailed
-            default: preconditionFailure("response switch invariant")
+            if case .refreshSucceeded = event {
+                phase = .authenticated
+                return result(effects: [])
             }
-            let transition = reducer.handle(coreEvent)
-            state = transition.state
-            pendingRequestId = nil
-            return result(effects: transition.effects.map(mapEffect))
+            phase = .unauthenticated
+            return result(effects: [.clearCredentials])
         case .tokenExpired where state == .authenticated:
             guard let requestId = nextRequestId else {
                 return result(effects: [], rejection: .requestIdExhausted)
             }
-            var reducer = AuthReducer(initialState: state)
-            let transition = reducer.handle(.tokenExpired)
-            state = transition.state
-            pendingRequestId = requestId
+            phase = .refreshing(requestId: requestId)
             nextRequestId = requestId == Int64.max ? nil : requestId + 1
             return result(effects: [.requestTokenRefresh(requestId: requestId)])
         case .logout where state == .refreshing:
-            state = .unauthenticated // PATCH_SITE_REFRESHING_LOGOUT_STATE
-            pendingRequestId = nil // PATCH_SITE_REFRESHING_LOGOUT_PENDING
+            phase = .unauthenticated // PATCH_SITE_REFRESHING_LOGOUT_STATE
             // PATCH_SITE_REFRESHING_LOGOUT_COUNTER_PRESERVED
             return result(effects: [.clearCredentials]) // PATCH_SITE_REFRESHING_LOGOUT_EFFECT
+        case .logout where state == .authenticated:
+            phase = .unauthenticated
+            return result(effects: [.clearCredentials])
+        case .loginSucceeded where state == .unauthenticated:
+            phase = .authenticated
+            return result(effects: [])
+        case .loginSucceeded where state == .authenticated:
+            return result(effects: [.clearCredentials])
         case .loginSucceeded, .logout, .tokenExpired:
-            var reducer = AuthReducer(initialState: state)
-            let coreEvent: AuthEvent = switch event {
-            case .loginSucceeded: .loginSucceeded
-            case .logout: .logout
-            case .tokenExpired: .tokenExpired
-            default: preconditionFailure("non-response switch invariant")
-            }
-            let transition = reducer.handle(coreEvent)
-            state = transition.state
-            if state == .unauthenticated, event == .logout { pendingRequestId = nil }
-            return result(effects: transition.effects.map(mapEffect))
+            return result(effects: [])
         }
     }
 
     private func result(effects: [AsyncAuthEffect], rejection: AsyncAuthRejection? = nil) -> AsyncTransitionResult {
         AsyncTransitionResult(state: state, pendingRequestId: pendingRequestId, effects: effects, rejection: rejection)
-    }
-
-    private func mapEffect(_ effect: AuthEffect) -> AsyncAuthEffect {
-        switch effect {
-        case .requestTokenRefresh: preconditionFailure("async allocation maps refresh request explicitly")
-        case .clearCredentials: .clearCredentials
-        }
     }
 }
