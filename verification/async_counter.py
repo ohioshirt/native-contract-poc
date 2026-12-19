@@ -62,16 +62,25 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--second", choices=("failure", "mismatch"), default="mismatch")
     args = parser.parse_args()
     spec, _ = load_contract()
     runners = {"swift": ROOT / "ios/.build/debug/AsyncTraceRunner",
                "kotlin": ROOT / "android/async-library/build/install/async-library/bin/async-library"}
-    for name in ("smaller", "mismatch"):
+    for name in ("smaller", args.second):
         runners[name] = args.work.resolve() / name / ".build/debug/AsyncTraceRunner"
     results = {}
-    for group, rows in groups(spec):
+    if args.second == "failure":
+        from verification.async_probe import probe_groups
+        batches = probe_groups(spec)
+    else:
+        batches = ((name, rows, None) for name, rows in groups(spec))
+    for group, rows, added in batches:
         results[group] = run_group(args.output / group, rows, runners, spec)
-        measure(rows, results[group], spec)
+        if added is None:
+            measure(rows, results[group], spec)
+        else:
+            results[group]["suffix_steps"] = added
     write_document(results, args.output / "summary.json")
 
 
