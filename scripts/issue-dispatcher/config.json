@@ -1,0 +1,12 @@
+{
+  "model": "gpt-6.3-astra",
+  "reasoning_effort": "medium",
+  "max_runtime_seconds": 5400,
+  "max_runs_per_24h": 12,
+  "max_runs_per_issue": 5,
+  "min_free_disk_gib": 5,
+  "max_log_mib": 50,
+  "keep_run_logs": 30,
+  "max_changed_files": 200,
+  "max_changed_mib": 5
+}
