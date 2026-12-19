@@ -70,6 +70,16 @@ def exhaustive_scenarios(spec):
 
 def named_scenarios(spec):
     return [
+        {"scenario": "unissued-low32-collision", "nextRequestId": 1, "events": [
+            "LoginSucceeded", "TokenExpired",
+            {"event": "RefreshFailed", "requestId": (1 << 32) + 1},
+            {"event": "RefreshSucceeded", "requestId": 1},
+        ]},
+        {"scenario": "unissued-double-collision", "nextRequestId": 1 << 53, "events": [
+            "LoginSucceeded", "TokenExpired",
+            {"event": "RefreshFailed", "requestId": (1 << 53) + 1},
+            {"event": "RefreshSucceeded", "requestId": 1 << 53},
+        ]},
         {"scenario": "stale-failure-during-fourth-refresh", "events": [
             "LoginSucceeded",
             "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1},

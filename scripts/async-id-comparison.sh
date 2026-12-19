@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out="${1:-reports/issue4}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+swift build --package-path ios --product AsyncTraceRunner
+./android/gradlew -p android :async-library:installDist
+for variant in low32 double; do
+    mkdir "$work/$variant"
+    cp -R ios/Sources ios/Tests ios/Package.swift "$work/$variant/"
+    python3 - "$work/$variant" "$variant" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1]) / "Sources/AsyncNativeContract/AsyncSession.swift"
+source = path.read_text()
+before = "pendingRequestId == requestId"
+comparison = {
+    "low32": "UInt32(truncatingIfNeeded: pending) == UInt32(truncatingIfNeeded: requestId)",
+    "double": "Double(pending) == Double(requestId)",
+}[sys.argv[2]]
+if source.count(before) != 1:
+    raise RuntimeError("expected one response comparison")
+path.write_text(source.replace(before, "let pending = pendingRequestId, " + comparison))
+PY
+    swift build --package-path "$work/$variant" --product AsyncTraceRunner
+done
+python3 -m verification.async_id_comparison --output "$out" --work "$work"
