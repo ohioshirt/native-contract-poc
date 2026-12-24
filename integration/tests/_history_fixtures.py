@@ -1407,7 +1407,7 @@ def make_app16_trace():
         history.owner_id, "Refreshing", 2, 3, {"event": "RefreshUnavailable", "requestId": 1}, "Refreshing", 2, 3,
     )
     last = history.command(
-        6, "Deliver(replay,serverError)", **stale, managed_epoch_id="epoch-1", completion=completion,
+        6, "Deliver(replay,serverError)", **stale, managed_epoch_id="epoch-1", delivery=completion,
         final_store=_store("Present", "A", 0), phase="Refreshing", account="A", version=0, pending=2, status="IgnoredStale",
     )
     tags = [process_id + ":refresh:3", process_id + ":refresh:5"]

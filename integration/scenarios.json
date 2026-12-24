@@ -2149,6 +2149,10 @@
         {
           "slotId": "slot-A1",
           "outcome": "failure"
+        },
+        {
+          "slotId": "slot-A1",
+          "outcome": "failure"
         }
       ],
       "receiptExpectations": [

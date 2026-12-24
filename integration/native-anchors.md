@@ -88,7 +88,7 @@ The N2 helper must perform normal verified Logout first, then schedule the decla
 1. A 500–599 status line has been received: `server`, whatever the body is, including an unparsable, oversized, incomplete or missing body, and even if the timeout expires while the body is read.
 2. The client timeout expires before the response is complete: `timeout`.
 3. The connection fails or ends before the response is complete: `disconnected`.
-4. The body is larger than 16 KiB, is not one valid envelope, or repeats a key: `malformed`.
+4. The status line is unusable, or the body is larger than 16 KiB, repeats a key, or is not one valid envelope: `malformed`. A valid envelope has `version` 1, strings `runId` and `requestTag`, and either `outcome` `success` with `credential` or `outcome` `failure` with `failure`, and no other key.
 5. `runId` or `requestTag` differs from this request: `wrongCorrelation`.
 6. Status 200 with a valid success envelope is a success. Status 401 with exactly the rejection envelope is `rejected`. Everything else is `malformed`.
 
