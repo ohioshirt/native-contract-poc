@@ -12,6 +12,16 @@ final class TraceRunnerTests: XCTestCase {
         XCTAssertEqual((traces[2]["steps"] as? [[String: Any]])?.first?["state"] as? String, "Unauthenticated")
     }
 
+    func testRefreshFailuresKeepTheirSeparateWireNames() throws {
+        for (event, state, effects) in [("RefreshRejected", "Unauthenticated", ["ClearCredentials"]), ("RefreshUnavailable", "Authenticated", [])] {
+            let output = try TraceDocumentProcessor.process(Data(#"{"scenarios":[{"scenario":"x","events":["LoginSucceeded","TokenExpired","\#(event)"]}]}"#.utf8))
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: output) as? [String: Any])
+            let steps = try XCTUnwrap((object["traces"] as? [[String: Any]])?.first?["steps"] as? [[String: Any]])
+            XCTAssertEqual(steps.last?["state"] as? String, state, event)
+            XCTAssertEqual(steps.last?["effects"] as? [String], effects, event)
+        }
+    }
+
     func testUnknownEventIsRejected() {
         XCTAssertThrowsError(try TraceDocumentProcessor.process(Data(#"{"scenarios":[{"scenario":"bad","events":["NoSuchEvent"]}]}"#.utf8)))
     }

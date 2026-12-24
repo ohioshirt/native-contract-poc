@@ -20,7 +20,7 @@ final class AsyncNativeContractTests: XCTestCase {
         var session = AsyncSession()
         _ = session.handle(.loginSucceeded)
         _ = session.handle(.tokenExpired)
-        _ = session.handle(.refreshFailed(requestId: 1))
+        _ = session.handle(.refreshRejected(requestId: 1))
         _ = session.handle(.loginSucceeded)
         _ = session.handle(.tokenExpired)
         let stale = session.handle(.refreshSucceeded(requestId: 1))
@@ -32,6 +32,37 @@ final class AsyncNativeContractTests: XCTestCase {
         XCTAssertNil(session.pendingRequestId)
         let duplicate = session.handle(.refreshSucceeded(requestId: 2))
         XCTAssertEqual(duplicate.state, .authenticated)
+        XCTAssertTrue(duplicate.effects.isEmpty)
+        XCTAssertEqual(session.nextRequestId, 3)
+    }
+
+    func testRejectedRefreshClearsCredentials() {
+        var session = AsyncSession()
+        _ = session.handle(.loginSucceeded)
+        _ = session.handle(.tokenExpired)
+        let rejected = session.handle(.refreshRejected(requestId: 1))
+        XCTAssertEqual(rejected.state, .unauthenticated)
+        XCTAssertNil(rejected.pendingRequestId)
+        XCTAssertEqual(rejected.effects, [.clearCredentials])
+        XCTAssertEqual(session.nextRequestId, 2)
+    }
+
+    func testUnavailableRefreshStaysAuthenticatedAndRetryGetsNewId() {
+        var session = AsyncSession()
+        _ = session.handle(.loginSucceeded)
+        _ = session.handle(.tokenExpired)
+        let unavailable = session.handle(.refreshUnavailable(requestId: 1))
+        XCTAssertEqual(unavailable.state, .authenticated)
+        XCTAssertNil(unavailable.pendingRequestId)
+        XCTAssertTrue(unavailable.effects.isEmpty)
+        XCTAssertNil(unavailable.rejection)
+        XCTAssertEqual(session.nextRequestId, 2)
+
+        let retry = session.handle(.tokenExpired)
+        XCTAssertEqual(retry.effects, [.requestTokenRefresh(requestId: 2)])
+        let duplicate = session.handle(.refreshUnavailable(requestId: 1))
+        XCTAssertEqual(duplicate.state, .refreshing)
+        XCTAssertEqual(duplicate.pendingRequestId, 2)
         XCTAssertTrue(duplicate.effects.isEmpty)
         XCTAssertEqual(session.nextRequestId, 3)
     }
@@ -67,7 +98,7 @@ final class AsyncNativeContractTests: XCTestCase {
         let newRequest = session.handle(.tokenExpired)
         XCTAssertEqual(newRequest.effects, [.requestTokenRefresh(requestId: 2)])
 
-        for stale in [session.handle(.refreshSucceeded(requestId: 1)), session.handle(.refreshFailed(requestId: 1))] {
+        for stale in [session.handle(.refreshSucceeded(requestId: 1)), session.handle(.refreshRejected(requestId: 1)), session.handle(.refreshUnavailable(requestId: 1))] {
             XCTAssertEqual(stale.state, .refreshing)
             XCTAssertEqual(stale.pendingRequestId, 2)
             XCTAssertTrue(stale.effects.isEmpty)
@@ -143,6 +174,18 @@ final class AsyncNativeContractTests: XCTestCase {
         XCTAssertEqual(effects[0]["requestId"] as? Int64, 1)
         XCTAssertEqual(steps[1]["pendingRequestId"] as? Int64, 1)
         XCTAssertNil(steps[1]["rejection"] as? String)
+    }
+
+    func testRunnerKeepsBothRefreshFailureNames() throws {
+        for (event, state, effectCount) in [("RefreshRejected", "Unauthenticated", 1), ("RefreshUnavailable", "Authenticated", 0)] {
+            let source = #"{"scenarios":[{"scenario":"x","events":[{"event":"LoginSucceeded"},{"event":"TokenExpired"},{"event":"\#(event)","requestId":1}]}]}"#
+            let output = try AsyncTraceDocumentProcessor.process(Data(source.utf8))
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: output) as? [String: Any])
+            let step = try XCTUnwrap(((root["traces"] as? [[String: Any]])?.first?["steps"] as? [[String: Any]])?.last)
+            XCTAssertEqual(step["state"] as? String, state, event)
+            XCTAssertEqual((step["effects"] as? [Any])?.count, effectCount, event)
+            XCTAssertThrowsError(try AsyncTraceDocumentProcessor.process(Data(#"{"scenarios":[{"scenario":"x","events":[{"event":"\#(event)"}]}]}"#.utf8)), event)
+        }
     }
 
     func testScenarioIdsUseExactUnicodeScalarIdentity() throws {

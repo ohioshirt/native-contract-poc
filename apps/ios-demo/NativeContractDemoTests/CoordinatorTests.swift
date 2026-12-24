@@ -42,6 +42,105 @@ final class CoordinatorTests: XCTestCase {
         XCTAssertEqual(harness.store.mutations, ["clear", "replace:A:0", "clear", "replace:B:0"])
     }
 
+    /// A failure that does not confirm a refusal keeps the credential and the session.
+    func testUnconfirmedRefreshFailureKeepsStoredCredentialAndSignedIn() async throws {
+        for code in ["server", "timeout", "disconnected", "malformed", "wrongCorrelation", "invalidRequest"] {
+            let harness = try await makeHarness("APP-13")
+            try await bootstrapAndLogin(.a, in: harness)
+            _ = await harness.coordinator.submit(.expire)
+            let pending = try await harness.transport.waitForPending()
+
+            harness.transport.deliver(pending, outcome: .failure(code))
+            let view = try await harness.publisher.waitForCommand(4)
+            let receipt = try await harness.audit.waitForRow(kind: "commandReceipt", commandId: 4, context: code)
+
+            XCTAssertEqual(view.lastCommandStatus, .completed, code)
+            XCTAssertEqual(view.phase, .signedIn, code)
+            XCTAssertEqual(view.account, .a, code)
+            XCTAssertEqual(view.credentialVersion, 0, code)
+            XCTAssertNil(view.pendingRequestId, code)
+            XCTAssertEqual(harness.store.credential, .demo(account: .a, version: 0), code)
+            XCTAssertEqual(harness.store.mutations, ["clear", "replace:A:0"], code)
+            XCTAssertTrue(harness.audit.commandRows(kind: "storeMutation", commandId: 4).isEmpty, code)
+            let observation = try XCTUnwrap(receipt["observation"] as? [String: Any])
+            XCTAssertEqual(observation["store"] as? NSDictionary, storeRow("Present", "A", 0), code)
+            XCTAssertEqual((observation["managed"] as? [String: Any])?["state"] as? String, "Authenticated", code)
+            let transport = try XCTUnwrap(harness.audit.commandRows(kind: "transportReceived", commandId: 4).first)
+            XCTAssertEqual(transport["failureCode"] as? String, code)
+            let reduction = try XCTUnwrap(harness.audit.commandRows(kind: "managedReduced", commandId: 4).first)
+            XCTAssertEqual((reduction["event"] as? [String: Any])?["event"] as? String, "RefreshUnavailable", code)
+        }
+    }
+
+    func testRejectedRefreshDeletesStoredCredentialAndSignsOut() async throws {
+        let harness = try await makeHarness("APP-13")
+        try await bootstrapAndLogin(.a, in: harness)
+        _ = await harness.coordinator.submit(.expire)
+        let pending = try await harness.transport.waitForPending()
+
+        harness.transport.deliver(pending, outcome: .failure("rejected"))
+        let view = try await harness.publisher.waitForCommand(4)
+
+        XCTAssertEqual(view.lastCommandStatus, .completed)
+        XCTAssertEqual(view.phase, .signedOut)
+        XCTAssertNil(harness.store.credential)
+        XCTAssertEqual(harness.store.mutations, ["clear", "replace:A:0", "clear"])
+        let reduction = try XCTUnwrap(harness.audit.commandRows(kind: "managedReduced", commandId: 4).first)
+        XCTAssertEqual((reduction["event"] as? [String: Any])?["event"] as? String, "RefreshRejected")
+        let mutation = try XCTUnwrap(harness.audit.commandRows(kind: "storeMutation", commandId: 4).first)
+        XCTAssertEqual(mutation["cause"] as? String, "RefreshFailure")
+    }
+
+    func testRetryAfterUnavailableGetsRequestTwoAndStoresVersionOne() async throws {
+        let harness = try await makeHarness("APP-15")
+        try await bootstrapAndLogin(.a, in: harness)
+        _ = await harness.coordinator.submit(.expire)
+        let first = try await harness.transport.waitForPending()
+        harness.transport.deliver(first, outcome: .failure("disconnected"))
+        _ = try await harness.publisher.waitForCommand(4)
+
+        let retry = await harness.coordinator.submit(.expire)
+        let second = try await harness.transport.waitForPending()
+        XCTAssertEqual(retry.status, .completed)
+        XCTAssertEqual(second.slot.slotId, "slot-A2")
+        XCTAssertEqual(second.slot.request.requestId, 2)
+
+        harness.transport.deliver(second, outcome: .success(.demo(account: .a, version: 1)))
+        let view = try await harness.publisher.waitForCommand(6)
+        XCTAssertEqual(view.lastCommandStatus, .completed)
+        XCTAssertEqual(view.phase, .signedIn)
+        XCTAssertEqual(view.credentialVersion, 1)
+        XCTAssertEqual(harness.store.credential, .demo(account: .a, version: 1))
+        XCTAssertEqual(harness.store.mutations, ["clear", "replace:A:0", "replace:A:1"])
+    }
+
+    func testDuplicateFirstFailureDuringSecondRefreshChangesNothing() async throws {
+        let harness = try await makeHarness("APP-16")
+        try await bootstrapAndLogin(.a, in: harness)
+        _ = await harness.coordinator.submit(.expire)
+        let first = try await harness.transport.waitForPending()
+        harness.transport.deliver(first, outcome: .failure("server"))
+        _ = try await harness.publisher.waitForCommand(4)
+        let retry = await harness.coordinator.submit(.expire)
+        let second = try await harness.transport.waitForPending()
+
+        let duplicate = await harness.coordinator.submit(.deliver(Completion(slot: first.slot, outcome: .failure("server"))))
+
+        XCTAssertEqual(duplicate.status, .ignoredStale)
+        XCTAssertEqual(duplicate.observation.managed, retry.observation.managed)
+        XCTAssertEqual(duplicate.observation.managed.pendingRequestId, 2)
+        XCTAssertEqual(duplicate.observation.view.phase, .refreshing)
+        XCTAssertEqual(duplicate.observation.view.account, .a)
+        XCTAssertEqual(duplicate.observation.view.pendingRequestId, 2)
+        XCTAssertEqual(harness.store.credential, .demo(account: .a, version: 0))
+        XCTAssertEqual(harness.store.mutations, ["clear", "replace:A:0"])
+
+        harness.transport.deliver(second, outcome: .success(.demo(account: .a, version: 1)))
+        let view = try await harness.publisher.waitForCommand(7)
+        XCTAssertEqual(view.lastCommandStatus, .completed)
+        XCTAssertEqual(view.credentialVersion, 1)
+    }
+
     func testDuplicateCompletionCannotCommitTwice() async throws {
         let harness = try await makeHarness("APP-06")
         try await bootstrapAndLogin(.a, in: harness)
@@ -302,6 +401,7 @@ final class CoordinatorTests: XCTestCase {
         let cases: [(RefreshOutcome, StoreObservation, SessionPhase)] = [
             (.success(.demo(account: .a, version: 1)), .present(account: "A", version: 1), .signedIn),
             (.failure("rejected"), .absent, .signedOut),
+            (.failure("disconnected"), .present(account: "A", version: 0), .signedIn),
         ]
         for (outcome, expectedStore, expectedPhase) in cases {
             let harness = try await makeHarness("APP-06")
@@ -546,6 +646,17 @@ final class CoordinatorTests: XCTestCase {
         XCTAssertEqual(launch.process.scenarioId, "APP-09")
     }
 #endif
+
+    func testLaunchRefreshTimeoutDefaultsTo75SecondsAndRejectsInvalidValues() throws {
+        XCTAssertEqual(try DemoLaunchParameters.load(arguments: ["NativeContractDemo"]).refreshTimeoutMillis, 75_000)
+        for value in [1, 5_000, 60_000] {
+            let launch = try DemoLaunchParameters.load(arguments: ["NativeContractDemo", "--refresh-timeout-millis", String(value)])
+            XCTAssertEqual(launch.refreshTimeoutMillis, value)
+        }
+        for value in ["", "0", "-1", "60001", "5s", "1.5", "+5", "05"] {
+            XCTAssertThrowsError(try DemoLaunchParameters.load(arguments: ["NativeContractDemo", "--refresh-timeout-millis", value]), value)
+        }
+    }
 
     func testSuccessfulObserveReadsStoreWithoutPublishingANewView() async throws {
         let harness = try await makeHarness("APP-10")

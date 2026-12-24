@@ -634,12 +634,19 @@ actor SessionCoordinator {
             && preSnapshot.state == .refreshing
             && preSnapshot.pendingRequestId == slot.request.requestId
         let event: ManagedEvent
+        let eventName: String
         switch outcome {
-        case .success: event = .refreshSucceeded(slot.request)
-        case .failure: event = .refreshFailed(slot.request)
+        case .success:
+            event = .refreshSucceeded(slot.request)
+            eventName = "RefreshSucceeded"
+        case .failure("rejected"):
+            event = .refreshRejected(slot.request)
+            eventName = "RefreshRejected"
+        case .failure:
+            event = .refreshUnavailable(slot.request)
+            eventName = "RefreshUnavailable"
         }
         let result = await managed.handle(event)
-        let eventName = outcome.isSuccess ? "RefreshSucceeded" : "RefreshFailed"
         recordManagedReduction(
             reference: reference,
             event: eventName,
@@ -700,12 +707,12 @@ actor SessionCoordinator {
             }
         }
 
-        let acceptedFailure = !outcome.isSuccess
+        let acceptedRejection = outcome == .failure("rejected")
             && result.rejection == nil
             && result.snapshot.state == .unauthenticated
             && result.snapshot.pendingRequestId == nil
             && result.effects.contains(where: { if case .clearCredentials = $0 { return true }; return false })
-        if eligible && acceptedFailure {
+        if eligible && acceptedRejection {
             activeSlot = nil
             currentPendingRequestId = nil
             do {
@@ -735,6 +742,21 @@ actor SessionCoordinator {
                 let receipt = await lockAfterStoreFailure(error, commandID: reference.id)
                 return CommandExecution(receipt: receipt, completion: completion, resetAfterReceipt: nil)
             }
+        }
+
+        let acceptedUnavailable = !outcome.isSuccess
+            && outcome != .failure("rejected")
+            && result.rejection == nil
+            && result.snapshot.state == .authenticated
+            && result.snapshot.pendingRequestId == nil
+            && result.effects.isEmpty
+        if eligible && acceptedUnavailable {
+            // The outcome is unknown: keep the credential verified at Expire, without a store write.
+            activeSlot = nil
+            currentPendingRequestId = nil
+            currentPhase = .signedIn
+            let receipt = await finalize(reference, status: .completed)
+            return CommandExecution(receipt: receipt, completion: completion, resetAfterReceipt: nil)
         }
 
         if eligible {

@@ -19,14 +19,14 @@ final class ManagedAsyncSessionTests: XCTestCase {
         XCTAssertEqual(snapshot.nextRequestId, next, file: file, line: line)
     }
     // Removing the identity guard would accept B's token with A's numeric ID.
-    func testForeignSameNumberRejectsBothResponseKindsBeforeStaleHandling() async throws {
+    func testForeignSameNumberRejectsEveryResponseKindBeforeStaleHandling() async throws {
         let a = ManagedAsyncSession(), b = ManagedAsyncSession()
         _ = await a.handle(.loginSucceeded)
         _ = await b.handle(.loginSucceeded)
         let own = try issued(await a.handle(.tokenExpired))
         let foreign = try issued(await b.handle(.tokenExpired))
         XCTAssertEqual(own.requestId, foreign.requestId)
-        for event in [ManagedEvent.refreshSucceeded(foreign), .refreshFailed(foreign)] {
+        for event in [ManagedEvent.refreshSucceeded(foreign), .refreshRejected(foreign), .refreshUnavailable(foreign)] {
             let rejected = await a.handle(event)
             check(rejected.snapshot, .refreshing, 1, 2)
             XCTAssertTrue(rejected.effects.isEmpty)
@@ -51,7 +51,7 @@ final class ManagedAsyncSessionTests: XCTestCase {
         _ = await session.handle(.loginSucceeded)
         let fresh = try issued(await session.handle(.tokenExpired))
         XCTAssertEqual(fresh.requestId, 2)
-        for event in [ManagedEvent.refreshSucceeded(old), .refreshFailed(old)] {
+        for event in [ManagedEvent.refreshSucceeded(old), .refreshRejected(old), .refreshUnavailable(old)] {
             let stale = await session.handle(event)
             check(stale.snapshot, .refreshing, 2, 3)
             XCTAssertTrue(stale.effects.isEmpty)
@@ -59,9 +59,25 @@ final class ManagedAsyncSessionTests: XCTestCase {
         }
         let completed = await session.handle(.refreshSucceeded(fresh))
         check(completed.snapshot, .authenticated, nil, 3)
-        let duplicate = await session.handle(.refreshFailed(fresh))
+        let duplicate = await session.handle(.refreshRejected(fresh))
         check(duplicate.snapshot, .authenticated, nil, 3)
         XCTAssertTrue(duplicate.effects.isEmpty)
+    }
+    // Treating an unknown outcome as a refusal would delete the credential and end the session.
+    func testUnavailableTokenKeepsSessionAndRetryIssuesNewToken() async throws {
+        let session = ManagedAsyncSession()
+        _ = await session.handle(.loginSucceeded)
+        let first = try issued(await session.handle(.tokenExpired))
+        let unavailable = await session.handle(.refreshUnavailable(first))
+        check(unavailable.snapshot, .authenticated, nil, 2)
+        XCTAssertTrue(unavailable.effects.isEmpty)
+        XCTAssertNil(unavailable.rejection)
+        let second = try issued(await session.handle(.tokenExpired))
+        XCTAssertEqual(second.requestId, 2)
+        let duplicate = await session.handle(.refreshUnavailable(first))
+        check(duplicate.snapshot, .refreshing, 2, 3)
+        XCTAssertTrue(duplicate.effects.isEmpty)
+        XCTAssertNil(duplicate.rejection)
     }
     // Copying owned state or exposing live result storage would break alias and retained snapshots.
     func testAliasesShareSessionAndResultsStayDetached() async throws {
@@ -70,7 +86,7 @@ final class ManagedAsyncSessionTests: XCTestCase {
         _ = await session.handle(.loginSucceeded)
         let retained = await alias.handle(.tokenExpired)
         let token = try issued(retained)
-        _ = await session.handle(.refreshFailed(token))
+        _ = await session.handle(.refreshRejected(token))
         check(await alias.snapshot(), .unauthenticated, nil, 2)
         check(retained.snapshot, .refreshing, 1, 2)
         XCTAssertEqual(try issued(retained).requestId, 1)
@@ -94,7 +110,7 @@ final class ManagedAsyncSessionTests: XCTestCase {
         check(exhausted.snapshot, .authenticated, nil, nil)
         XCTAssertEqual(exhausted.rejection, .requestIdExhausted)
         XCTAssertTrue(exhausted.effects.isEmpty)
-        let stale = await session.handle(.refreshFailed(last))
+        let stale = await session.handle(.refreshRejected(last))
         check(stale.snapshot, .authenticated, nil, nil)
         XCTAssertNil(stale.rejection)
         XCTAssertTrue(stale.effects.isEmpty)

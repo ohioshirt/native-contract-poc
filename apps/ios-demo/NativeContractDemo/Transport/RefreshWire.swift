@@ -41,11 +41,13 @@ enum RefreshWire {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.httpBody = body
-        request.timeoutInterval = 75
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         return request
     }
+
+    /// A 5xx status alone decides the outcome, however the body looks or ends.
+    static func isServerFailure(_ statusCode: Int) -> Bool { (500...599).contains(statusCode) }
 
     static func parseResponse(
         _ data: Data,
@@ -53,6 +55,7 @@ enum RefreshWire {
         expectedRunId: String,
         slot: RefreshSlot
     ) -> RefreshOutcome {
+        if isServerFailure(statusCode) { return .failure("server") }
         guard data.count <= maximumBodyBytes,
               JSONWireScanner.isWireCompatible(data),
               let object = try? JSONSerialization.jsonObject(with: data, options: []),
@@ -60,25 +63,19 @@ enum RefreshWire {
               let version = exactInt64(fields["version"]), version == 1,
               let runId = fields["runId"] as? String,
               let requestTag = fields["requestTag"] as? String,
-              let outcome = fields["outcome"] as? String else {
+              let outcome = fields["outcome"] as? String,
+              let payloadKey = ["success": "credential", "failure": "failure"][outcome],
+              Set(fields.keys) == ["version", "runId", "requestTag", "outcome", payloadKey] else {
             return .failure("malformed")
         }
         guard runId == expectedRunId, requestTag == slot.wireTag else {
             return .failure("wrongCorrelation")
         }
 
-        if statusCode == 401 || statusCode == 500 {
-            guard Set(fields.keys) == ["version", "runId", "requestTag", "outcome", "failure"],
-                  outcome == "failure",
-                  let code = fields["failure"] as? String,
-                  (statusCode == 401 && code == "rejected") || (statusCode == 500 && code == "server") else {
-                return .failure("malformed")
-            }
-            return .failure(code)
+        if statusCode == 401 {
+            return .failure(fields["failure"] as? String == "rejected" ? "rejected" : "malformed")
         }
         guard statusCode == 200,
-              outcome == "success",
-              Set(fields.keys) == ["version", "runId", "requestTag", "outcome", "credential"],
               let credentialFields = fields["credential"] as? [String: Any],
               Set(credentialFields.keys) == ["account", "version", "accessToken", "refreshToken"],
               let accountRaw = credentialFields["account"] as? String,

@@ -9,7 +9,8 @@ public enum AuthEvent: String, CaseIterable, Sendable {
     case logout = "Logout"
     case tokenExpired = "TokenExpired"
     case refreshSucceeded = "RefreshSucceeded"
-    case refreshFailed = "RefreshFailed"
+    case refreshRejected = "RefreshRejected"
+    case refreshUnavailable = "RefreshUnavailable"
 }
 
 public enum AuthEffect: String, CaseIterable, Sendable {
@@ -44,7 +45,8 @@ public struct AuthReducer: Sendable {
         case (.unauthenticated, .logout),
              (.unauthenticated, .tokenExpired),
              (.unauthenticated, .refreshSucceeded),
-             (.unauthenticated, .refreshFailed):
+             (.unauthenticated, .refreshRejected),
+             (.unauthenticated, .refreshUnavailable):
             result = TransitionResult(state: .unauthenticated, effects: [])
         case (.authenticated, .loginSucceeded):
             result = TransitionResult(state: .authenticated, effects: [.clearCredentials])
@@ -53,7 +55,8 @@ public struct AuthReducer: Sendable {
         case (.authenticated, .tokenExpired):
             result = TransitionResult(state: .refreshing, effects: [.requestTokenRefresh])
         case (.authenticated, .refreshSucceeded),
-             (.authenticated, .refreshFailed):
+             (.authenticated, .refreshRejected),
+             (.authenticated, .refreshUnavailable):
             result = TransitionResult(state: .authenticated, effects: [])
         case (.refreshing, .loginSucceeded),
              (.refreshing, .logout),
@@ -61,8 +64,10 @@ public struct AuthReducer: Sendable {
             result = TransitionResult(state: .refreshing, effects: [])
         case (.refreshing, .refreshSucceeded):
             result = TransitionResult(state: .authenticated, effects: [])
-        case (.refreshing, .refreshFailed):
+        case (.refreshing, .refreshRejected):
             result = TransitionResult(state: .unauthenticated, effects: [.clearCredentials])
+        case (.refreshing, .refreshUnavailable):
+            result = TransitionResult(state: .authenticated, effects: [])
         }
         state = result.state
         return result
