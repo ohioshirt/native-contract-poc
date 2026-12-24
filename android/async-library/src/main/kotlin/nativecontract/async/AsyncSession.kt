@@ -10,7 +10,9 @@ sealed interface AsyncEvent {
     /** requestId must be a positive signed 64-bit ID issued to this same logical session. */
     data class RefreshSucceeded(val requestId: Long) : AsyncEvent
     /** requestId must be a positive signed 64-bit ID issued to this same logical session. */
-    data class RefreshFailed(val requestId: Long) : AsyncEvent
+    data class RefreshRejected(val requestId: Long) : AsyncEvent
+    /** requestId must be a positive signed 64-bit ID issued to this same logical session. */
+    data class RefreshUnavailable(val requestId: Long) : AsyncEvent
 }
 
 sealed interface AsyncEffect {
@@ -45,10 +47,12 @@ class AsyncSession(nextRequestId: Long = 1L) {
     fun snapshot() = AsyncSnapshot(state, pendingRequestId, nextRequestId)
 
     fun handle(event: AsyncEvent): AsyncResult {
-        val isResponse = event is AsyncEvent.RefreshSucceeded || event is AsyncEvent.RefreshFailed
+        val isResponse = event is AsyncEvent.RefreshSucceeded || event is AsyncEvent.RefreshRejected ||
+            event is AsyncEvent.RefreshUnavailable
         val responseId = when (event) {
             is AsyncEvent.RefreshSucceeded -> event.requestId
-            is AsyncEvent.RefreshFailed -> event.requestId
+            is AsyncEvent.RefreshRejected -> event.requestId
+            is AsyncEvent.RefreshUnavailable -> event.requestId
             else -> null
         }
         if (isResponse && (state != AsyncState.Refreshing || pendingRequestId != responseId)) {
@@ -84,7 +88,12 @@ class AsyncSession(nextRequestId: Long = 1L) {
             }
             AsyncState.Refreshing -> when (event) {
                 is AsyncEvent.RefreshSucceeded -> { state = AsyncState.Authenticated; pendingRequestId = null }
-                is AsyncEvent.RefreshFailed -> { state = AsyncState.Unauthenticated; pendingRequestId = null; effects = listOf(AsyncEffect.ClearCredentials) }
+                is AsyncEvent.RefreshRejected -> { state = AsyncState.Unauthenticated; pendingRequestId = null; effects = listOf(AsyncEffect.ClearCredentials) }
+                is AsyncEvent.RefreshUnavailable -> {
+                    state = AsyncState.Authenticated // PATCH_SITE_REFRESH_UNAVAILABLE_STATE
+                    pendingRequestId = null
+                    effects = emptyList() // PATCH_SITE_REFRESH_UNAVAILABLE_EFFECT
+                }
                 AsyncEvent.Logout -> {
                     state = AsyncState.Unauthenticated // PATCH_SITE_REFRESHING_LOGOUT_STATE
                     pendingRequestId = null // PATCH_SITE_REFRESHING_LOGOUT_PENDING

@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import nativecontract.async.ManagedAsyncSession
 import nativecontract.async.ManagedEffect
@@ -74,7 +75,6 @@ class TransportTest {
             (RefreshWire.parseResponse(body.toByteArray(), status, "run-1", slot) as RefreshOutcome.Failure).code
         val tag = slot.wireTag
         assertEquals("rejected", failure("""{"version":1,"runId":"run-1","requestTag":"$tag","outcome":"failure","failure":"rejected"}""", 401))
-        assertEquals("server", failure("""{"version":1,"runId":"run-1","requestTag":"$tag","outcome":"failure","failure":"server"}""", 500))
         assertEquals("malformed", failure("""{"version":1,"runId":"run-1","requestTag":"$tag","outcome":"failure","failure":"server"}""", 401))
         assertEquals("wrongCorrelation", failure(success.replace(tag, "$tag-other")))
         assertEquals("wrongCorrelation", failure(success.replace("run-1", "run-2")))
@@ -84,6 +84,42 @@ class TransportTest {
         assertEquals("malformed", failure(success.replace("\"version\":1,\"accessToken\"", "\"version\":2,\"accessToken\"")))
         assertEquals("malformed", failure(success, 302))
         assertEquals("malformed", failure(" ".repeat(RefreshWire.MAXIMUM_BODY_BYTES + 1)))
+    }
+
+    @Test
+    fun anUnauthorizedStatusIsRejectedOnlyWithTheExactRejectionEnvelope() {
+        val slot = slot()
+        val rejection = rejection(slot.wireTag)
+        fun code(body: String, status: Int = 401) =
+            (RefreshWire.parseResponse(body.toByteArray(), status, "run-1", slot) as RefreshOutcome.Failure).code
+
+        assertEquals("rejected", code(rejection))
+        listOf(
+            "",
+            "<html>401</html>",
+            rejection.dropLast(1),
+            rejection.replace("}", ",\"extra\":1}"),
+            rejection.replace("}", ",\"failure\":\"rejected\"}"),
+            rejection.replace("\"rejected\"", "\"server\""),
+            rejection.replace("\"version\":1", "\"version\":2"),
+            success(slot.wireTag),
+            rejection + " ".repeat(RefreshWire.MAXIMUM_BODY_BYTES),
+        ).forEach { body -> assertEquals("malformed", code(body), body.take(120)) }
+        assertEquals("wrongCorrelation", code(rejection.replace("run-1", "run-2")))
+        assertEquals("malformed", code(rejection.replace("run-1", "run-2").replace("}", ",\"extra\":1}")))
+        assertEquals("malformed", code(rejection, 200))
+        assertEquals("malformed", code(rejection, 403))
+    }
+
+    @Test
+    fun anInvalidEnvelopeIsMalformedBeforeItsCorrelationIsRead() {
+        val slot = slot()
+        val other = "${slot.wireTag}-other"
+        for (body in listOf(rejection(other), success(other))) {
+            assertEquals(RefreshOutcome.Failure("wrongCorrelation"), RefreshWire.parseResponse(body.toByteArray(), 200, "run-1", slot))
+            val invalid = body.dropLast(1) + ",\"extra\":1}"
+            assertEquals(RefreshOutcome.Failure("malformed"), RefreshWire.parseResponse(invalid.toByteArray(), 200, "run-1", slot))
+        }
     }
 
     /** Same literals as the Swift wire test: the wire carries plain integers only. */
@@ -156,6 +192,127 @@ class TransportTest {
     }
 
     @Test
+    fun everyServerErrorIsServerWhateverItsBody() {
+        val slot = slot()
+        val bodies = listOf(
+            """{"version":1,"runId":"run-1","requestTag":"${slot.wireTag}","outcome":"failure","failure":"server"}""",
+            rejection(slot.wireTag),
+            success("${slot.wireTag}-other"),
+            """{"version":1,"outcome":""",
+            " ".repeat(RefreshWire.MAXIMUM_BODY_BYTES * 4),
+            "",
+        )
+        for (status in listOf("500 Internal Server Error", "503 Service Unavailable", "504 Gateway Timeout", "599 Other")) {
+            for (body in bodies) {
+                assertEquals(RefreshOutcome.Failure("server"), exchange(slot) { respond(it, status, body.toByteArray()) }, "$status ${body.take(80)}")
+            }
+            assertEquals(RefreshOutcome.Failure("server"), exchange(slot) { it.write(truncated(status)) }, status)
+        }
+    }
+
+    @Test
+    fun aServerErrorWhoseBodyNeverEndsIsStillServer() {
+        val outcome = exchange(slot(), timeoutMillis = 500) { socket ->
+            socket.write(truncated("503 Service Unavailable"))
+            socket.trickle()
+        }
+
+        assertEquals(RefreshOutcome.Failure("server"), outcome)
+    }
+
+    @Test
+    fun oneTimeoutBoundsTheWholeRequest() {
+        val cases = mapOf<String, (Socket) -> Unit>(
+            "silent" to { socket -> socket.getInputStream().read() },
+            "trickling header" to { socket ->
+                socket.write("HTTP/1.1 200 OK\r\nX-Slow: ")
+                socket.trickle()
+            },
+            "stalled body" to { socket ->
+                socket.write(truncated("200 OK"))
+                socket.getInputStream().read()
+            },
+            "trickling body" to { socket ->
+                socket.write(truncated("200 OK"))
+                socket.trickle()
+            },
+        )
+        for ((name, handler) in cases) {
+            val started = System.nanoTime()
+            val outcome = exchange(slot(), timeoutMillis = 500, handler = handler)
+            val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+
+            assertEquals(RefreshOutcome.Failure("timeout"), outcome, name)
+            assertTrue(elapsed in 500..5_000, "$name ended after $elapsed ms")
+        }
+    }
+
+    @Test
+    fun aResponseAfterTheTimeoutIsNotDelivered() {
+        val slot = slot()
+        val release = CountDownLatch(1)
+        startServer { _, socket ->
+            release.await(10, TimeUnit.SECONDS)
+            runCatching { respond(socket, "200 OK", success(slot.wireTag).toByteArray()) }
+        }
+        val completions = LinkedBlockingQueue<Completion>()
+        UrlConnectionRefreshTransport(baseUrl(), "run-1", timeoutMillis = 200)
+            .start(slot, Credential.demo(CredentialAccount.A, 0L)) { completions += it }
+        assertEquals(RefreshOutcome.Failure("timeout"), completions.poll(10, TimeUnit.SECONDS)?.outcome)
+
+        release.countDown()
+
+        assertNull(completions.poll(500, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun aConnectionThatEndsBeforeTheCompleteResponseIsDisconnected() {
+        val slot = slot()
+        assertEquals(RefreshOutcome.Failure("disconnected"), exchange(slot) { })
+        assertEquals(RefreshOutcome.Failure("disconnected"), exchange(slot) { it.write(truncated("200 OK")) })
+        assertEquals(RefreshOutcome.Failure("disconnected"), exchange(slot) { it.write(truncated("403 Forbidden")) })
+        assertEquals(
+            RefreshOutcome.Failure("disconnected"),
+            exchange(slot) { it.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n{") },
+        )
+
+        val refused = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val completions = LinkedBlockingQueue<Completion>()
+        UrlConnectionRefreshTransport("http://127.0.0.1:$refused", "run-1")
+            .start(slot, Credential.demo(CredentialAccount.A, 0L)) { completions += it }
+        assertEquals(RefreshOutcome.Failure("disconnected"), completions.poll(10, TimeUnit.SECONDS)?.outcome)
+    }
+
+    @Test
+    fun completeResponsesThatConfirmNothingAreMalformedOrWrongCorrelation() {
+        val slot = slot()
+        val success = success(slot.wireTag)
+        val cases = listOf(
+            Triple("200 OK", "", "malformed"),
+            Triple("200 OK", """{"version":1,"outcome":""", "malformed"),
+            Triple("200 OK", success.replace("\"version\":1,\"runId\"", "\"version\":1,\"version\":1,\"runId\""), "malformed"),
+            Triple("200 OK", success + " ".repeat(RefreshWire.MAXIMUM_BODY_BYTES), "malformed"),
+            Triple("200 OK", rejection(slot.wireTag), "malformed"),
+            Triple("403 Forbidden", rejection(slot.wireTag), "malformed"),
+            Triple("404 Not Found", success, "malformed"),
+            Triple("200 OK", success("${slot.wireTag}-other"), "wrongCorrelation"),
+            Triple("403 Forbidden", rejection("${slot.wireTag}-other"), "wrongCorrelation"),
+        )
+        for ((status, body, code) in cases) {
+            assertEquals(RefreshOutcome.Failure(code), exchange(slot) { respond(it, status, body.toByteArray()) }, "$status ${body.take(80)}")
+        }
+        assertEquals(RefreshOutcome.Failure("malformed"), exchange(slot) { it.write("this is not HTTP\r\n\r\n") })
+    }
+
+    @Test
+    fun aRequestThatCannotBeBuiltIsInvalidRequest() {
+        val completions = LinkedBlockingQueue<Completion>()
+        UrlConnectionRefreshTransport("http://127.0.0.1:1", "run-1")
+            .start(slot(), Credential.demo(CredentialAccount.B, 0L)) { completions += it }
+        assertEquals(RefreshOutcome.Failure("invalidRequest"), completions.poll(10, TimeUnit.SECONDS)?.outcome)
+    }
+
+    @Test
     fun redirectsAreNotFollowed() {
         val slot = slot()
         startServer { _, socket ->
@@ -186,6 +343,39 @@ class TransportTest {
         assertEquals(RefreshOutcome.Failure("disconnected"), completions.poll()?.outcome)
         releaseServer.countDown()
     }
+
+    /** Runs one request against [handler]; the connection closes when it returns. */
+    private fun exchange(
+        slot: RefreshSlot,
+        timeoutMillis: Int = UrlConnectionRefreshTransport.DEFAULT_TIMEOUT_MILLIS,
+        handler: (Socket) -> Unit,
+    ): RefreshOutcome? {
+        server?.close()
+        startServer { _, socket -> runCatching { handler(socket) } }
+        val completions = LinkedBlockingQueue<Completion>()
+        UrlConnectionRefreshTransport(baseUrl(), "run-1", timeoutMillis)
+            .start(slot, Credential.demo(CredentialAccount.A, 0L)) { completions += it }
+        return completions.poll(10, TimeUnit.SECONDS)?.outcome
+    }
+
+    private fun Socket.write(text: String) = getOutputStream().run {
+        write(text.toByteArray(Charsets.US_ASCII))
+        flush()
+    }
+
+    /** One byte at a time, always faster than a per-read timeout, until the client is gone. */
+    private fun Socket.trickle() = repeat(200) {
+        write("x")
+        Thread.sleep(50)
+    }
+
+    private fun truncated(status: String) = "HTTP/1.1 $status\r\nContent-Length: 4000\r\n\r\n{"
+
+    private fun success(tag: String) =
+        """{"version":1,"runId":"run-1","requestTag":"$tag","outcome":"success","credential":{"account":"A","version":1,"accessToken":"demo-A-v1","refreshToken":"demo-A-v1"}}"""
+
+    private fun rejection(tag: String) =
+        """{"version":1,"runId":"run-1","requestTag":"$tag","outcome":"failure","failure":"rejected"}"""
 
     private fun startServer(handler: (ByteArray, Socket) -> Unit) {
         server = LoopbackServer(handler)

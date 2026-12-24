@@ -32,7 +32,8 @@ fun runAsyncDocument(input: String): String {
                         "Logout" -> { keys(eventObject, setOf("event"), "event[$ei]"); AsyncEvent.Logout }
                         "TokenExpired" -> { keys(eventObject, setOf("event"), "event[$ei]"); AsyncEvent.TokenExpired }
                         "RefreshSucceeded" -> { keys(eventObject, setOf("event", "requestId"), "event[$ei]"); AsyncEvent.RefreshSucceeded(eventObject.longId("requestId", "event[$ei]")) }
-                        "RefreshFailed" -> { keys(eventObject, setOf("event", "requestId"), "event[$ei]"); AsyncEvent.RefreshFailed(eventObject.longId("requestId", "event[$ei]")) }
+                        "RefreshRejected" -> { keys(eventObject, setOf("event", "requestId"), "event[$ei]"); AsyncEvent.RefreshRejected(eventObject.longId("requestId", "event[$ei]")) }
+                        "RefreshUnavailable" -> { keys(eventObject, setOf("event", "requestId"), "event[$ei]"); AsyncEvent.RefreshUnavailable(eventObject.longId("requestId", "event[$ei]")) }
                         else -> reject("unknown event: $name")
                     }
                     val result = machine.handle(event)

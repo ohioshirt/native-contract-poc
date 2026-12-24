@@ -34,6 +34,17 @@ class ManagedHistoryRunnerTest {
         assertEquals(JsonNull, view["result"]!!.jsonObject["rejection"])
     }
 
+    @Test fun failureEventsUseTheTokenOfTheirProducer() {
+        for ((event, state, effects) in listOf(Triple("RefreshRejected", "Unauthenticated", 1), Triple("RefreshUnavailable", "Authenticated", 0))) {
+            val history = Json.parseToJsonElement(runManagedDocument(workload.replace("RefreshSucceeded", event))).jsonObject["histories"]!!.jsonArray.single().jsonObject
+            val reply = history["operations"]!!.jsonArray.map { it.jsonObject }.single { it["id"]!!.jsonPrimitive.content == "reply" }
+            assertEquals(event, reply["event"]!!.jsonObject["event"]!!.jsonPrimitive.content)
+            val result = reply["result"]!!.jsonObject
+            assertEquals(state, result["snapshot"]!!.jsonObject["state"]!!.jsonPrimitive.content)
+            assertEquals(effects, result["effects"]!!.jsonArray.size)
+        }
+    }
+
     @Test fun malformedOrUnproducedTokensFailTheWholeDocument() {
         for (bad in listOf(
             workload.replace("9223372036854775807", "9223372036854775808"),

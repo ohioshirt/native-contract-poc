@@ -27,6 +27,7 @@ import nativecontract.demo.contract.HookPoint
 import nativecontract.demo.contract.StoreObservation
 
 private const val PROCESS_END_TIMEOUT_MILLIS = 15_000L
+private const val COMMAND_WAIT_MILLIS = 60_000L
 
 private fun isLogoutCommand(command: String): Boolean = command == "Logout" || command == "Logout(failed)"
 
@@ -42,6 +43,9 @@ private fun storeFaultAppliesToCommand(
         (fault.startsWith("clear") && isLogoutCommand(command))
 
 private data class App11FinalQueuedReceipt(val command: String, val commandId: Long)
+
+/** The server stays silent for this delivery; only the app's own timeout completes it. */
+private fun isClientTimeoutDelivery(command: String?): Boolean = command == "Deliver(current,timeout)"
 
 /** Test-only collector used to exercise the explicit harness end boundary. */
 private class FakeProcessEndCollector(
@@ -251,6 +255,10 @@ private object FrozenScenarioInventory {
         require(commands.isNotEmpty()) { "selected frozen command inventory is empty" }
         val cancelMode = selected.optString("cancelMode", row.optString("cancelMode", ""))
         require(cancelMode == config.cancelMode) { "launch cancelMode disagrees with its hashed inventory" }
+        val refreshTimeoutMillis = selected.opt("refreshTimeoutMillis") ?: row.opt("refreshTimeoutMillis")
+        require(refreshTimeoutMillis == config.refreshTimeoutMillis) {
+            "launch refreshTimeoutMillis disagrees with its hashed inventory"
+        }
         val receiptProbeOrder = parseReceiptProbeOrder(selected, row)
         val controlActions = parseControlActions(selected, row)
         require(commands.first() == "Bootstrap") { "every frozen launch must begin with Bootstrap" }
@@ -433,6 +441,7 @@ class ScenarioInstrumentedTest {
             armPoint = null,
             armTarget = null,
             storeFault = null,
+            refreshTimeoutMillis = null,
         )
         val collector = FakeProcessEndCollector(processId).apply { physicalTransportPending = true }
         val control = FakeProcessEndControl(collector, config)
@@ -572,6 +581,30 @@ class ScenarioInstrumentedTest {
         }
 
         assertTrue(runCatching { TestLaunchConfig.from(arguments) }.isFailure)
+    }
+
+    @Test
+    fun launchConfigPassesOnlyAValidRefreshTimeoutToTheApplication() {
+        fun arguments(refreshTimeoutMillis: String?) = Bundle().apply {
+            putString("scenarioId", "APP-13")
+            putString("runId", "attempt-01")
+            putString("processInstanceId", "attempt-01/APP-13/p1")
+            putString("launchOrdinal", "1")
+            putString("baseUrl", "http://10.0.2.2:43217")
+            putString("scenarioPhase", "single")
+            putString("scenarioInventorySha256", "a".repeat(64))
+            putString("controlInventorySha256", "b".repeat(64))
+            putString("cancelMode", "disabled")
+            refreshTimeoutMillis?.let { putString("refreshTimeoutMillis", it) }
+        }
+
+        assertFalse("refreshTimeoutMillis" in TestLaunchConfig.from(arguments(null)).asMap())
+        for (value in listOf("1", "5000", "60000")) {
+            assertEquals(value, TestLaunchConfig.from(arguments(value)).asMap()["refreshTimeoutMillis"])
+        }
+        for (value in listOf("", "0", "-1", "05000", "+5000", "5000.0", "60001", "abc")) {
+            assertTrue(value, runCatching { TestLaunchConfig.from(arguments(value)) }.isFailure)
+        }
     }
 
     @Test
@@ -771,7 +804,14 @@ class ScenarioInstrumentedTest {
                     }
                 }
             }
-            awaitEnqueued(expectedId = nextCommandId, processInstanceId = config.processInstanceId, control = control)
+            // On a slow device the app's timeout can complete before this command's receipt is read.
+            val latestId = if (isClientTimeoutDelivery(selection.commands.getOrNull(commandIndex + 1))) nextCommandId + 1L else nextCommandId
+            val waitMillis = if (isClientTimeoutDelivery(command)) {
+                maxOf(COMMAND_WAIT_MILLIS, checkNotNull(config.refreshTimeoutMillis) + 15_000L)
+            } else {
+                COMMAND_WAIT_MILLIS
+            }
+            awaitEnqueued(nextCommandId, config.processInstanceId, control, latestId, waitMillis)
             if (replayDelivery) {
                 val snapshot = control.snapshot()
                 require(snapshot.lastActionId == replayActionId && snapshot.lastActionStatus == nativecontract.demo.debug.ControlAckStatus.SCHEDULED) {
@@ -804,7 +844,7 @@ class ScenarioInstrumentedTest {
                 releasedHooks += deliveryBarrierAction.getString("point")
             }
 
-            lastProcessed = awaitProcessed(nextCommandId, previous, config.processInstanceId, control)
+            lastProcessed = awaitProcessed(nextCommandId, previous, config.processInstanceId, control, latestId, waitMillis)
             processedCommandReferences[command] = lastProcessed
             sendControllerStatus(config, "receipt.$nextCommandId", "receiptObserved", control, evidence, command)
 
@@ -951,14 +991,17 @@ class ScenarioInstrumentedTest {
         previous: nativecontract.demo.debug.CommandReference?,
         processInstanceId: String,
         control: nativecontract.demo.debug.DebugScenarioControl,
+        latestId: Long = expectedId,
+        waitMillis: Long = COMMAND_WAIT_MILLIS,
     ): nativecontract.demo.debug.CommandReference {
         var found: nativecontract.demo.debug.CommandReference? = null
-        composeRule.waitUntil(60_000) {
+        composeRule.waitUntil(waitMillis) {
             val current = control.snapshot().lastProcessedCommandRef
             if (current != null) {
                 if (current.processInstanceId != processInstanceId) error("processed reference belongs to another process namespace")
-                if (current.id > expectedId) error("unexpected intervening processed command ${current.id}; expected $expectedId")
-                if (current.id == expectedId && current != previous) found = current
+                if (current.id > latestId) error("unexpected intervening processed command ${current.id}; expected $expectedId")
+                // Receipts are FIFO, so a later one proves this one too.
+                if (current.id >= expectedId && current != previous) found = current.copy(id = expectedId)
             }
             found != null
         }
@@ -992,12 +1035,14 @@ class ScenarioInstrumentedTest {
         expectedId: Long,
         processInstanceId: String,
         control: nativecontract.demo.debug.DebugScenarioControl,
+        latestId: Long = expectedId,
+        waitMillis: Long = COMMAND_WAIT_MILLIS,
     ) {
-        composeRule.waitUntil(60_000) {
+        composeRule.waitUntil(waitMillis) {
             val current = control.snapshot().lastEnqueuedCommandRef ?: return@waitUntil false
             if (current.processInstanceId != processInstanceId) error("enqueued reference belongs to another process namespace")
-            if (current.id > expectedId) error("unexpected intervening enqueued command ${current.id}; expected $expectedId")
-            current.id == expectedId
+            if (current.id > latestId) error("unexpected intervening enqueued command ${current.id}; expected $expectedId")
+            current.id >= expectedId
         }
     }
 

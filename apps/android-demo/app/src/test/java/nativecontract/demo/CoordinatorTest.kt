@@ -84,22 +84,106 @@ class CoordinatorTest {
 
     @Test
     fun lateFailureAfterLoginBDoesNotClearB() {
-        val harness = Harness("APP-05")
+        for (code in listOf("rejected", "server")) {
+            val harness = Harness("APP-05")
+            harness.bootstrapAndLogin(CredentialAccount.A)
+            harness.submit(AppCommand.Expire)
+            val pending = harness.transport.awaitPending()
+            assertEquals(CommandStatus.COMPLETED, harness.submit(AppCommand.Logout).status)
+            assertEquals(CommandStatus.COMPLETED, harness.submit(AppCommand.Login(CredentialAccount.B)).status)
+
+            harness.transport.deliver(pending, RefreshOutcome.Failure(code))
+            val late = harness.audit.awaitReceipt(6L)
+
+            assertEquals("IgnoredStale", late["status"], code)
+            assertEquals(Credential.demo(CredentialAccount.B, 0L), harness.store.credential, code)
+            assertEquals(listOf("clear", "replace:A:0", "clear", "replace:B:0"), harness.store.mutations, code)
+            val view = harness.publisher.latest()
+            assertEquals(SessionPhase.SIGNED_IN, view.phase, code)
+            assertEquals(CredentialAccount.B, view.account, code)
+        }
+    }
+
+    @Test
+    fun rejectedRefreshDeletesTheCredential() {
+        val harness = Harness("APP-13")
         harness.bootstrapAndLogin(CredentialAccount.A)
         harness.submit(AppCommand.Expire)
-        val pending = harness.transport.awaitPending()
-        assertEquals(CommandStatus.COMPLETED, harness.submit(AppCommand.Logout).status)
-        assertEquals(CommandStatus.COMPLETED, harness.submit(AppCommand.Login(CredentialAccount.B)).status)
 
-        harness.transport.deliver(pending, RefreshOutcome.Failure("rejected"))
-        val late = harness.audit.awaitReceipt(6L)
+        harness.transport.deliver(harness.transport.awaitPending(), RefreshOutcome.Failure("rejected"))
 
-        assertEquals("IgnoredStale", late["status"])
-        assertEquals(Credential.demo(CredentialAccount.B, 0L), harness.store.credential)
-        assertEquals(listOf("clear", "replace:A:0", "clear", "replace:B:0"), harness.store.mutations)
-        val view = harness.publisher.latest()
-        assertEquals(SessionPhase.SIGNED_IN, view.phase)
-        assertEquals(CredentialAccount.B, view.account)
+        assertEquals("Completed", harness.audit.awaitReceipt(4L)["status"])
+        assertEquals("RefreshRejected", harness.reducedEvent(4L))
+        assertNull(harness.store.credential)
+        assertEquals(listOf("clear", "replace:A:0", "clear"), harness.store.mutations)
+        assertEquals(SessionPhase.SIGNED_OUT, harness.publisher.latest().phase)
+    }
+
+    @Test
+    fun everyUnavailableCodeKeepsTheCredentialWithoutAStoreWrite() {
+        for (code in listOf("server", "timeout", "disconnected", "malformed", "wrongCorrelation", "invalidRequest")) {
+            val harness = Harness("APP-13")
+            harness.bootstrapAndLogin(CredentialAccount.A)
+            harness.submit(AppCommand.Expire)
+
+            harness.transport.deliver(harness.transport.awaitPending(), RefreshOutcome.Failure(code))
+
+            assertEquals("Completed", harness.audit.awaitReceipt(4L)["status"], code)
+            assertEquals("RefreshUnavailable", harness.reducedEvent(4L), code)
+            assertEquals(Credential.demo(CredentialAccount.A, 0L), harness.store.credential, code)
+            assertEquals(listOf("clear", "replace:A:0"), harness.store.mutations, code)
+            assertTrue(harness.audit.rowsFor(4L).none { it["kind"] in setOf("storeMutation", "storeReadback", "storeFault") }, code)
+            val view = harness.publisher.latest()
+            assertEquals(SessionPhase.SIGNED_IN, view.phase, code)
+            assertEquals(CredentialAccount.A, view.account, code)
+            assertEquals(0L, view.credentialVersion, code)
+            assertNull(view.pendingRequestId, code)
+        }
+    }
+
+    @Test
+    fun retryAfterUnavailableUsesANewRequestAndStoresVersionOne() {
+        val harness = Harness("APP-15")
+        harness.bootstrapAndLogin(CredentialAccount.A)
+        harness.submit(AppCommand.Expire)
+        harness.transport.deliver(harness.transport.awaitPending(), RefreshOutcome.Failure("disconnected"))
+        assertEquals("Completed", harness.audit.awaitReceipt(4L)["status"])
+
+        assertEquals(CommandStatus.COMPLETED, harness.submit(AppCommand.Expire).status)
+        val retry = harness.transport.awaitPending()
+        assertEquals("slot-A2", retry.slot.slotId)
+        assertEquals(2L, retry.slot.request.requestId)
+        harness.transport.deliver(retry, RefreshOutcome.Success(Credential.demo(CredentialAccount.A, 1L)))
+
+        assertEquals("Completed", harness.audit.awaitReceipt(6L)["status"])
+        assertEquals(Credential.demo(CredentialAccount.A, 1L), harness.store.credential)
+        assertEquals(listOf("clear", "replace:A:0", "replace:A:1"), harness.store.mutations)
+        assertEquals(1L, harness.publisher.latest().credentialVersion)
+    }
+
+    @Test
+    fun duplicateFirstFailureDuringTheSecondRefreshChangesNothing() {
+        val harness = Harness("APP-16")
+        harness.bootstrapAndLogin(CredentialAccount.A)
+        harness.submit(AppCommand.Expire)
+        val first = harness.transport.awaitPending()
+        harness.transport.deliver(first, RefreshOutcome.Failure("server"))
+        harness.audit.awaitReceipt(4L)
+        harness.submit(AppCommand.Expire)
+        val second = harness.transport.awaitPending()
+
+        for ((index, code) in listOf("server", "rejected").withIndex()) {
+            harness.transport.deliver(first, RefreshOutcome.Failure(code))
+
+            assertEquals("IgnoredStale", harness.audit.awaitReceipt(6L + index)["status"], code)
+            val view = harness.publisher.latest()
+            assertEquals(SessionPhase.REFRESHING, view.phase, code)
+            assertEquals(2L, view.pendingRequestId, code)
+            assertEquals(listOf("clear", "replace:A:0"), harness.store.mutations, code)
+        }
+        harness.transport.deliver(second, RefreshOutcome.Success(Credential.demo(CredentialAccount.A, 1L)))
+        assertEquals("Completed", harness.audit.awaitReceipt(8L)["status"])
+        assertEquals(Credential.demo(CredentialAccount.A, 1L), harness.store.credential)
     }
 
     /**
@@ -111,6 +195,7 @@ class CoordinatorTest {
         val cases = listOf(
             Triple(RefreshOutcome.Success(Credential.demo(CredentialAccount.A, 1L)), StoreObservation.Present("A", 1L), SessionPhase.SIGNED_IN),
             Triple(RefreshOutcome.Failure("rejected"), StoreObservation.Absent, SessionPhase.SIGNED_OUT),
+            Triple(RefreshOutcome.Failure("server"), StoreObservation.Present("A", 0L), SessionPhase.SIGNED_IN),
         )
         for ((outcome, expectedStore, expectedPhase) in cases) {
             val harness = Harness("APP-06")
@@ -524,6 +609,9 @@ class CoordinatorTest {
             assertEquals(CommandStatus.COMPLETED, submit(AppCommand.Bootstrap).status)
             assertEquals(CommandStatus.COMPLETED, submit(AppCommand.Login(account)).status)
         }
+
+        fun reducedEvent(id: Long): Any? =
+            (audit.rowsFor(id).single { it["kind"] == "managedReduced" }["event"] as Map<*, *>)["event"]
     }
 
     private class DebugHarness(

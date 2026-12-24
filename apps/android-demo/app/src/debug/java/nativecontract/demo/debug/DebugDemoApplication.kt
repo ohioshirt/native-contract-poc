@@ -57,7 +57,12 @@ class DebugDemoApplication : DemoApplication(), DebugScenarioControlProvider {
             val hooks = DebugScenarioHooks(launch.process, audit, clock)
             val store = AuditedCredentialStore(AtomicFileCredentialStore(storeDirectory), audit, hooks::storeIOChanged)
             val ingress = DemoIngress()
-            val transport = UrlConnectionRefreshTransport(launch.baseUrl, launch.runId, onCompletionCaptured = ingress::capture)
+            val transport = UrlConnectionRefreshTransport(
+                launch.baseUrl,
+                launch.runId,
+                launch.refreshTimeoutMillis ?: UrlConnectionRefreshTransport.DEFAULT_TIMEOUT_MILLIS,
+                onCompletionCaptured = ingress::capture,
+            )
             val coordinator = SessionCoordinator(
                 process = launch.process,
                 store = store,
@@ -98,6 +103,7 @@ class DebugDemoApplication : DemoApplication(), DebugScenarioControlProvider {
         val armPoint: HookPoint?,
         val armTarget: HookTarget?,
         val storeFault: StoreFaultKind?,
+        val refreshTimeoutMillis: Int?,
     ) {
         companion object {
             private val label = Regex("[A-Za-z0-9_-]{1,64}")
@@ -108,7 +114,7 @@ class DebugDemoApplication : DemoApplication(), DebugScenarioControlProvider {
                     val attemptId = "manual-${UUID.randomUUID()}"
                     return DebugLaunch(
                         ProcessContext("$attemptId/manual/p1", 1L, attemptId, "manual"),
-                        attemptId, "http://10.0.2.2:8080", true, null, null, null,
+                        attemptId, "http://10.0.2.2:8080", true, null, null, null, null,
                     )
                 }
                 val scenarioId = config.getValue("scenarioId")
@@ -127,9 +133,12 @@ class DebugDemoApplication : DemoApplication(), DebugScenarioControlProvider {
                 val armPoint = config["armPoint"]?.let { raw -> HookPoint.entries.single { it.wireValue == raw } }
                 val armTarget = config["armTarget"]?.let { raw -> HookTarget.entries.single { it.wireValue == raw } }
                 val storeFault = config["storeFault"]?.let { raw -> StoreFaultKind.entries.single { it.wireValue == raw } }
+                val refreshTimeoutMillis = config["refreshTimeoutMillis"]?.toInt()
+                require(refreshTimeoutMillis == null || refreshTimeoutMillis in 1..60_000) { "refreshTimeoutMillis is outside the frozen range" }
                 return DebugLaunch(
                     ProcessContext(processInstanceId, ordinal, attemptId, scenarioId),
                     config.getValue("runId"), baseUrl, cancelMode == "enabled", armPoint, armTarget, storeFault,
+                    refreshTimeoutMillis,
                 )
             }
         }

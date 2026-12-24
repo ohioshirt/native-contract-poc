@@ -1,7 +1,7 @@
 package nativecontract
 
 enum class SessionState { Unauthenticated, Authenticated, Refreshing }
-enum class SessionEvent { LoginSucceeded, Logout, TokenExpired, RefreshSucceeded, RefreshFailed }
+enum class SessionEvent { LoginSucceeded, Logout, TokenExpired, RefreshSucceeded, RefreshRejected, RefreshUnavailable }
 enum class Effect { RequestTokenRefresh, ClearCredentials }
 
 data class Transition(val state: SessionState, val effects: List<Effect> = emptyList())
@@ -15,11 +15,12 @@ class SessionReducer(initialState: SessionState = SessionState.Unauthenticated) 
             SessionState.Unauthenticated -> when (event) {
                 SessionEvent.LoginSucceeded -> Transition(SessionState.Authenticated)
                 SessionEvent.Logout, SessionEvent.TokenExpired, SessionEvent.RefreshSucceeded,
-                SessionEvent.RefreshFailed -> Transition(SessionState.Unauthenticated)
+                SessionEvent.RefreshRejected, SessionEvent.RefreshUnavailable -> Transition(SessionState.Unauthenticated)
             }
             SessionState.Authenticated -> when (event) {
                 SessionEvent.LoginSucceeded -> Transition(SessionState.Authenticated, listOf(Effect.ClearCredentials))
-                SessionEvent.RefreshSucceeded, SessionEvent.RefreshFailed -> Transition(SessionState.Authenticated)
+                SessionEvent.RefreshSucceeded, SessionEvent.RefreshRejected, SessionEvent.RefreshUnavailable ->
+                    Transition(SessionState.Authenticated)
                 SessionEvent.Logout -> Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials))
                 SessionEvent.TokenExpired -> Transition(SessionState.Refreshing, listOf(Effect.RequestTokenRefresh))
             }
@@ -27,7 +28,8 @@ class SessionReducer(initialState: SessionState = SessionState.Unauthenticated) 
                 SessionEvent.LoginSucceeded, SessionEvent.Logout, SessionEvent.TokenExpired ->
                     Transition(SessionState.Refreshing)
                 SessionEvent.RefreshSucceeded -> Transition(SessionState.Authenticated)
-                SessionEvent.RefreshFailed -> Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials))
+                SessionEvent.RefreshRejected -> Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials))
+                SessionEvent.RefreshUnavailable -> Transition(SessionState.Authenticated) // PATCH_SITE_REFRESHING_UNAVAILABLE
             }
         }
         state = transition.state

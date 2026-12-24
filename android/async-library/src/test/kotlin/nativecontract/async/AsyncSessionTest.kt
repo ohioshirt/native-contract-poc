@@ -19,7 +19,7 @@ class AsyncSessionTest {
         session.handle(AsyncEvent.LoginSucceeded)
         assertEquals(AsyncState.Authenticated, session.handle(AsyncEvent.RefreshSucceeded(2)).state)
         session.handle(AsyncEvent.TokenExpired)
-        assertEquals(AsyncState.Unauthenticated, session.handle(AsyncEvent.RefreshFailed(3)).state)
+        assertEquals(AsyncState.Unauthenticated, session.handle(AsyncEvent.RefreshRejected(3)).state)
         session.handle(AsyncEvent.LoginSucceeded)
         session.handle(AsyncEvent.Logout)
         assertEquals(4L, session.nextRequestId)
@@ -76,14 +76,35 @@ class AsyncSessionTest {
         assertEquals(emptyList(), staleSuccess.effects)
         assertEquals(null, staleSuccess.rejection)
 
-        val staleFailure = session.handle(AsyncEvent.RefreshFailed(1))
-        assertEquals(beforeStaleResponses, session.snapshot())
-        assertEquals(emptyList(), staleFailure.effects)
-        assertEquals(null, staleFailure.rejection)
+        for (event in listOf(AsyncEvent.RefreshRejected(1), AsyncEvent.RefreshUnavailable(1))) {
+            val staleFailure = session.handle(event)
+            assertEquals(beforeStaleResponses, session.snapshot())
+            assertEquals(emptyList(), staleFailure.effects)
+            assertEquals(null, staleFailure.rejection)
+        }
 
         val fresh = session.handle(AsyncEvent.RefreshSucceeded(2))
         assertEquals(AsyncState.Authenticated, fresh.state)
         assertEquals(null, fresh.pendingRequestId)
+    }
+
+    @Test fun rejectedClearsCredentialsButUnavailableKeepsTheSessionAndRetriesWithANewId() {
+        val session = AsyncSession()
+        session.handle(AsyncEvent.LoginSucceeded)
+        session.handle(AsyncEvent.TokenExpired)
+        val unavailable = session.handle(AsyncEvent.RefreshUnavailable(1))
+        assertEquals(AsyncResult(AsyncState.Authenticated, null), unavailable)
+        assertEquals(AsyncSnapshot(AsyncState.Authenticated, null, 2L), session.snapshot())
+
+        val retry = session.handle(AsyncEvent.TokenExpired)
+        assertEquals(listOf(AsyncEffect.RequestTokenRefresh(2)), retry.effects)
+        for (late in listOf(AsyncEvent.RefreshUnavailable(1), AsyncEvent.RefreshRejected(1), AsyncEvent.RefreshSucceeded(1))) {
+            assertEquals(AsyncResult(AsyncState.Refreshing, 2L), session.handle(late))
+        }
+
+        val rejected = session.handle(AsyncEvent.RefreshRejected(2))
+        assertEquals(AsyncResult(AsyncState.Unauthenticated, null, listOf(AsyncEffect.ClearCredentials)), rejected)
+        assertEquals(AsyncResult(AsyncState.Unauthenticated, null), session.handle(AsyncEvent.RefreshUnavailable(2)))
     }
 
     @Test fun cancellingFinalAllocatedIdPreservesExhaustion() {
@@ -110,6 +131,9 @@ class AsyncSessionTest {
     @Test fun runnerEmitsTypedEventsAndRejectsWholeDocument() {
         val out = runAsyncDocument("""{"scenarios":[{"scenario":"x","events":[{"event":"LoginSucceeded"},{"event":"TokenExpired"},{"event":"RefreshSucceeded","requestId":1}]}]}""")
         assertEquals(true, out.contains("\"pendingRequestId\":1"))
+        val failures = runAsyncDocument("""{"scenarios":[{"scenario":"x","events":[{"event":"LoginSucceeded"},{"event":"TokenExpired"},{"event":"RefreshUnavailable","requestId":1},{"event":"TokenExpired"},{"event":"RefreshRejected","requestId":2}]}]}""")
+        assertEquals(true, failures.contains("""{"event":{"event":"RefreshUnavailable","requestId":1},"state":"Authenticated","pendingRequestId":null,"effects":[],"rejection":null}"""))
+        assertEquals(true, failures.contains("""{"event":{"event":"RefreshRejected","requestId":2},"state":"Unauthenticated","pendingRequestId":null,"effects":[{"effect":"ClearCredentials"}],"rejection":null}"""))
         for (id in listOf("true", "1.0", "1e0", "\"1\"", "9223372036854775808")) {
             val input = """{"scenarios":[{"scenario":"x","events":[{"event":"RefreshSucceeded","requestId":$id}]}]}"""
             kotlin.test.assertFailsWith<IllegalArgumentException> { runAsyncDocument(input) }

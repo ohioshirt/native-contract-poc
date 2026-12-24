@@ -19,6 +19,7 @@ data class TestLaunchConfig(
     val armPoint: String?,
     val armTarget: String?,
     val storeFault: String?,
+    val refreshTimeoutMillis: Int?,
 ) {
     fun asMap(): Map<String, String> = buildMap {
         put("scenarioId", scenarioId)
@@ -34,6 +35,7 @@ data class TestLaunchConfig(
         armPoint?.let { put("armPoint", it) }
         armTarget?.let { put("armTarget", it) }
         storeFault?.let { put("storeFault", it) }
+        refreshTimeoutMillis?.let { put("refreshTimeoutMillis", it.toString()) }
     }
 
     companion object {
@@ -41,8 +43,9 @@ data class TestLaunchConfig(
             "scenarioId", "runId", "processInstanceId", "launchOrdinal", "baseUrl", "scenarioPhase", "cancelMode",
             "scenarioInventorySha256", "controlInventorySha256",
         )
-        private val optional = setOf("variantId", "armPoint", "armTarget", "storeFault")
+        private val optional = setOf("variantId", "armPoint", "armTarget", "storeFault", "refreshTimeoutMillis")
         private val labelPattern = Regex("[A-Za-z0-9_-]{1,64}")
+        private val refreshTimeoutPattern = Regex("[1-9][0-9]{0,4}")
         private val sha256Pattern = Regex("[0-9a-f]{64}")
 
         fun from(arguments: Bundle): TestLaunchConfig {
@@ -83,6 +86,10 @@ data class TestLaunchConfig(
             }
             require((values["armPoint"] == null) == (values["armTarget"] == null)) { "armPoint and armTarget must be supplied together" }
             require(values["storeFault"] == null || values["storeFault"] in storeFaultKinds) { "storeFault is outside the frozen set" }
+            val refreshTimeout = values["refreshTimeoutMillis"]
+            require(refreshTimeout == null || (refreshTimeoutPattern.matches(refreshTimeout) && refreshTimeout.toInt() <= 60_000)) {
+                "refreshTimeoutMillis must be an integer from 1 to 60000"
+            }
             return TestLaunchConfig(
                 scenarioId = values.getValue("scenarioId")!!,
                 runId = values.getValue("runId")!!,
@@ -97,6 +104,7 @@ data class TestLaunchConfig(
                 armPoint = values["armPoint"],
                 armTarget = values["armTarget"],
                 storeFault = values["storeFault"],
+                refreshTimeoutMillis = refreshTimeout?.toInt(),
             )
         }
 
