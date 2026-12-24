@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "states": [
     "Unauthenticated",
     "Authenticated",
@@ -10,7 +10,8 @@
     "Logout",
     "TokenExpired",
     "RefreshSucceeded",
-    "RefreshFailed"
+    "RefreshRejected",
+    "RefreshUnavailable"
   ],
   "effects": [
     "RequestTokenRefresh",
@@ -46,7 +47,13 @@
     },
     {
       "state": "Unauthenticated",
-      "event": "RefreshFailed",
+      "event": "RefreshRejected",
+      "nextState": "Unauthenticated",
+      "effects": []
+    },
+    {
+      "state": "Unauthenticated",
+      "event": "RefreshUnavailable",
       "nextState": "Unauthenticated",
       "effects": []
     },
@@ -82,7 +89,13 @@
     },
     {
       "state": "Authenticated",
-      "event": "RefreshFailed",
+      "event": "RefreshRejected",
+      "nextState": "Authenticated",
+      "effects": []
+    },
+    {
+      "state": "Authenticated",
+      "event": "RefreshUnavailable",
       "nextState": "Authenticated",
       "effects": []
     },
@@ -112,11 +125,17 @@
     },
     {
       "state": "Refreshing",
-      "event": "RefreshFailed",
+      "event": "RefreshRejected",
       "nextState": "Unauthenticated",
       "effects": [
         "ClearCredentials"
       ]
+    },
+    {
+      "state": "Refreshing",
+      "event": "RefreshUnavailable",
+      "nextState": "Authenticated",
+      "effects": []
     }
   ],
   "invariants": {
@@ -173,7 +192,15 @@
       },
       {
         "state": "Unauthenticated",
-        "event": "RefreshFailed",
+        "event": "RefreshRejected",
+        "nextState": "Unauthenticated",
+        "effects": [],
+        "guard": "activeResponse",
+        "pendingAction": "preserve"
+      },
+      {
+        "state": "Unauthenticated",
+        "event": "RefreshUnavailable",
         "nextState": "Unauthenticated",
         "effects": [],
         "guard": "activeResponse",
@@ -219,7 +246,15 @@
       },
       {
         "state": "Authenticated",
-        "event": "RefreshFailed",
+        "event": "RefreshRejected",
+        "nextState": "Authenticated",
+        "effects": [],
+        "guard": "activeResponse",
+        "pendingAction": "preserve"
+      },
+      {
+        "state": "Authenticated",
+        "event": "RefreshUnavailable",
         "nextState": "Authenticated",
         "effects": [],
         "guard": "activeResponse",
@@ -261,11 +296,19 @@
       },
       {
         "state": "Refreshing",
-        "event": "RefreshFailed",
+        "event": "RefreshRejected",
         "nextState": "Unauthenticated",
         "effects": [
           "ClearCredentials"
         ],
+        "guard": "activeResponse",
+        "pendingAction": "clear"
+      },
+      {
+        "state": "Refreshing",
+        "event": "RefreshUnavailable",
+        "nextState": "Authenticated",
+        "effects": [],
         "guard": "activeResponse",
         "pendingAction": "clear"
       }

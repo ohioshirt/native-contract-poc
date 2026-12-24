@@ -12,13 +12,13 @@
       ]
     },
     {
-      "id": "B-kotlin-refresh-failure-effect",
+      "id": "B-kotlin-refresh-rejection-effect",
       "expected": {"swift": "PASS", "kotlin": "FAIL", "differential": "FAIL"},
       "patches": [
         {
           "file": "android/library/src/main/kotlin/nativecontract/SessionReducer.kt",
-          "before": "SessionEvent.RefreshFailed -> Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials))",
-          "after": "SessionEvent.RefreshFailed -> Transition(SessionState.Unauthenticated)"
+          "before": "SessionEvent.RefreshRejected -> Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials))",
+          "after": "SessionEvent.RefreshRejected -> Transition(SessionState.Unauthenticated)"
         }
       ]
     },
@@ -35,6 +35,44 @@
           "file": "android/library/src/main/kotlin/nativecontract/SessionReducer.kt",
           "before": "SessionEvent.Logout -> Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials))",
           "after": "SessionEvent.Logout -> Transition(SessionState.Unauthenticated)"
+        }
+      ]
+    },
+    {
+      "id": "D-swift-unavailable-clears-credentials",
+      "expected": {"swift": "FAIL", "kotlin": "PASS", "differential": "FAIL"},
+      "patches": [
+        {
+          "file": "ios/Sources/NativeContract/AuthReducer.swift",
+          "before": "case (.refreshing, .refreshUnavailable):\n            result = TransitionResult(state: .authenticated, effects: [])",
+          "after": "case (.refreshing, .refreshUnavailable):\n            result = TransitionResult(state: .unauthenticated, effects: [.clearCredentials])"
+        }
+      ]
+    },
+    {
+      "id": "E-kotlin-unavailable-clears-credentials",
+      "expected": {"swift": "PASS", "kotlin": "FAIL", "differential": "FAIL"},
+      "patches": [
+        {
+          "file": "android/library/src/main/kotlin/nativecontract/SessionReducer.kt",
+          "before": "SessionEvent.RefreshUnavailable -> Transition(SessionState.Authenticated) // PATCH_SITE_REFRESHING_UNAVAILABLE",
+          "after": "SessionEvent.RefreshUnavailable -> Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials)) // PATCH_SITE_REFRESHING_UNAVAILABLE"
+        }
+      ]
+    },
+    {
+      "id": "F-both-unavailable-clears-credentials",
+      "expected": {"swift": "FAIL", "kotlin": "FAIL", "differential": "PASS"},
+      "patches": [
+        {
+          "file": "ios/Sources/NativeContract/AuthReducer.swift",
+          "before": "case (.refreshing, .refreshUnavailable):\n            result = TransitionResult(state: .authenticated, effects: [])",
+          "after": "case (.refreshing, .refreshUnavailable):\n            result = TransitionResult(state: .unauthenticated, effects: [.clearCredentials])"
+        },
+        {
+          "file": "android/library/src/main/kotlin/nativecontract/SessionReducer.kt",
+          "before": "SessionEvent.RefreshUnavailable -> Transition(SessionState.Authenticated) // PATCH_SITE_REFRESHING_UNAVAILABLE",
+          "after": "SessionEvent.RefreshUnavailable -> Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials)) // PATCH_SITE_REFRESHING_UNAVAILABLE"
         }
       ]
     }

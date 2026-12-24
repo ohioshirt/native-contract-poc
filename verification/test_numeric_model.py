@@ -22,6 +22,12 @@ class NumericModelTests(unittest.TestCase):
         self.assertEqual(result['verdict'], 'COUNTEREXAMPLE')
         self.assertEqual(result['invariant'], 'OwnerIsolation')
         self.assertNotEqual(result['trace'][-1]['owner'],result['trace'][-1]['event']['tokenOwner'])
+    def test_unavailable_mutant_has_concrete_cleared_credentials_counterexample(self):
+        result = numeric_model.explore(SPEC, mutant='unavailable-clears-credentials')
+        self.assertEqual(result['verdict'], 'COUNTEREXAMPLE')
+        self.assertEqual(result['invariant'], 'UnavailableKeepsCredentials')
+        self.assertEqual([step['event']['event'] for step in result['trace']], ['LoginSucceeded', 'TokenExpired', 'RefreshUnavailable'])
+        self.assertEqual(result['trace'][-1]['owner'],result['trace'][-1]['event']['tokenOwner'])
     def test_bound_does_not_modify_production_profile(self):
         copy = json.loads(json.dumps(SPEC)); numeric_model.explore(SPEC)
         self.assertEqual(SPEC,copy)

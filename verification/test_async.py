@@ -50,7 +50,7 @@ class AsyncContractTests(unittest.TestCase):
             value = async_contract.step(self.spec, "Refreshing", 1, next_id, {"event": "Logout"})
             self.assertEqual(value, {"state": "Unauthenticated", "pendingRequestId": None, "nextRequestId": next_id,
                                      "effects": [{"effect": "ClearCredentials"}], "rejection": None})
-            for name in ("RefreshSucceeded", "RefreshFailed"):
+            for name in async_contract.RESPONSES:
                 stale = async_contract.step(self.spec, "Unauthenticated", None, next_id, {"event": name, "requestId": 1})
                 self.assertEqual(stale, {"state": "Unauthenticated", "pendingRequestId": None, "nextRequestId": next_id, "effects": [], "rejection": None})
                 fresh_session = async_contract.step(self.spec, "Authenticated", None, next_id, {"event": "TokenExpired"})
@@ -60,7 +60,7 @@ class AsyncContractTests(unittest.TestCase):
                     stale = async_contract.step(self.spec, "Refreshing", 2, 3, {"event": name, "requestId": 1})
                     self.assertEqual(stale, {"state": "Refreshing", "pendingRequestId": 2, "nextRequestId": 3, "effects": [], "rejection": None})
                     self.assertEqual(async_contract.step(self.spec, "Refreshing", 2, 3, {"event": name, "requestId": 2})["state"],
-                                     "Authenticated" if name == "RefreshSucceeded" else "Unauthenticated")
+                                     "Unauthenticated" if name == "RefreshRejected" else "Authenticated")
         self.assertEqual(async_contract.step(self.spec, "Authenticated", None, 3, {"event": "TokenExpired"}, request_id_max=3),
                          {"state": "Refreshing", "pendingRequestId": 3, "nextRequestId": None, "effects": [{"effect": "RequestTokenRefresh", "requestId": 3}], "rejection": None})
 
@@ -77,10 +77,41 @@ class AsyncContractTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertTrue(async_contract.policy_errors(bad_spec, "Refreshing", 1, 2, {"event": "Logout"}, fault))
 
+    def test_refresh_failure_policy_is_independent_of_transition_rows(self):
+        rejected = {"state": "Unauthenticated", "pendingRequestId": None, "nextRequestId": 2, "effects": [{"effect": "ClearCredentials"}], "rejection": None}
+        unavailable = {"state": "Authenticated", "pendingRequestId": None, "nextRequestId": 2, "effects": [], "rejection": None}
+        cases = {"RefreshRejected": (rejected, unavailable), "RefreshUnavailable": (unavailable, rejected)}
+        for name, (good, bad) in cases.items():
+            event = {"event": name, "requestId": 1}
+            poisoned = copy.deepcopy(self.spec)
+            row = next(r for r in poisoned["async"]["transitions"] if (r["state"], r["event"]) == ("Refreshing", name))
+            row.update(nextState=bad["state"], effects=[e["effect"] for e in bad["effects"]])
+            with self.subTest(name=name):
+                self.assertEqual(async_contract.step(self.spec, "Refreshing", 1, 2, event), good)
+                self.assertEqual(async_contract.policy_errors(self.spec, "Refreshing", 1, 2, event, good), [])
+                self.assertTrue(async_contract.policy_errors(poisoned, "Refreshing", 1, 2, event, bad))
+                with self.assertRaises(ValueError):
+                    validate(poisoned, self.schema)
+                # A failure that does not answer the active request changes nothing.
+                for state, pending in (("Unauthenticated", None), ("Authenticated", None), ("Refreshing", 2)):
+                    self.assertEqual(async_contract.step(self.spec, state, pending, 3, event),
+                                     {"state": state, "pendingRequestId": pending, "nextRequestId": 3, "effects": [], "rejection": None})
+
+    def test_unavailable_vectors_retry_with_a_new_id_and_ignore_late_failures(self):
+        named = {row["scenario"]: row for row in async_contract.named_scenarios(self.spec)}
+        def states(scenario):
+            row = named[scenario]
+            trace = async_contract.oracle(scenario, row["events"], self.spec, row.get("nextRequestId", 1))
+            return [(step["event"]["event"], step["state"], step["pendingRequestId"], [e["effect"] for e in step["effects"]]) for step in trace["steps"]]
+        self.assertEqual(states("unavailable-then-retry-allocates-next-id")[2:4], [
+            ("RefreshUnavailable", "Authenticated", None, []), ("TokenExpired", "Refreshing", 2, ["RequestTokenRefresh"])])
+        for scenario, index, event in (("old-unavailable-after-retry", 4, "RefreshUnavailable"), ("old-rejection-after-unavailable-retry", 5, "RefreshRejected")):
+            self.assertEqual(states(scenario)[index], (event, "Refreshing", 2, []))
+
     def test_async_profile_is_total_and_enumeration_has_expected_length(self):
-        self.assertEqual(len(async_contract.validate(self.spec, self.schema)), 15)
+        self.assertEqual(len(async_contract.validate(self.spec, self.schema)), 18)
         vectors = list(async_contract.exhaustive_scenarios(self.spec))
-        self.assertEqual(len(vectors), 19608)
+        self.assertEqual(len(vectors), 66430)
         self.assertEqual(len({len(row["events"]) for row in vectors}), 6)
 
     def test_async_semantics_reject_guard_and_action_mismatch(self):
@@ -139,7 +170,7 @@ class AsyncContractTests(unittest.TestCase):
         named = {row["scenario"]: row for row in async_contract.named_scenarios(self.spec)}
         cases = (
             ("old-success-after-accepted-logout-with-new-request", "RefreshSucceeded", "Authenticated", []),
-            ("old-failure-after-accepted-logout-with-new-request", "RefreshFailed", "Unauthenticated", [{"effect": "ClearCredentials"}]),
+            ("old-failure-after-accepted-logout-with-new-request", "RefreshRejected", "Unauthenticated", [{"effect": "ClearCredentials"}]),
         )
         for scenario, final_event, final_state, final_effects in cases:
             row = named[scenario]
@@ -214,6 +245,24 @@ class AsyncFormalTraceTests(unittest.TestCase):
                 async_formal.validate_trace(bad, self.spec, logout_fault=True)
         with self.assertRaises(ValueError):
             async_formal.validate_trace(trace[:-1], self.spec, logout_fault=True)
+
+    def test_unavailable_negative_requires_exact_injected_clear(self):
+        trace = [self.initial,
+                 {"state": "Authenticated", "pending": False, "previousState": "Unauthenticated", "previousPending": False,
+                  "event": "LoginSucceeded", "responseClass": "NA", "effects": (), "rejection": "__none__"},
+                 {"state": "Refreshing", "pending": True, "previousState": "Authenticated", "previousPending": False,
+                  "event": "TokenExpired", "responseClass": "NA", "effects": ("RequestTokenRefresh",), "rejection": "__none__"},
+                 {"state": "Unauthenticated", "pending": False, "previousState": "Refreshing", "previousPending": True,
+                  "event": "RefreshUnavailable", "responseClass": "CURRENT", "effects": ("ClearCredentials",), "rejection": "__none__"}]
+        with self.assertRaises(ValueError):
+            async_formal.validate_trace(trace, self.spec)
+        self.assertTrue(async_formal.validate_trace(trace, self.spec, unavailable_fault=True))
+        for field, value in (("state", "Authenticated"), ("effects", ()), ("event", "RefreshRejected"), ("responseClass", "STALE")):
+            bad = copy.deepcopy(trace); bad[-1][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                async_formal.validate_trace(bad, self.spec, unavailable_fault=True)
+        with self.assertRaises(ValueError):
+            async_formal.validate_trace(trace[:-1], self.spec, unavailable_fault=True)
 
     def test_stale_negative_requires_exact_injected_canonical_response_row(self):
         trace = [self.initial,

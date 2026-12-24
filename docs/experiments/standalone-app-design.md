@@ -162,6 +162,7 @@ Named safety properties:
 | I7 AtMostOnce | Each slot authorizes at most one completion commit; duplicate/stale/foreign paths preserve full managed snapshot, credentials and auth projection |
 | I8 FaultClosed | FaultLocked prohibits authenticated publication and new Login/Expire; unknown/deletion failure never yields successful Logout |
 | I9 BootstrapClosed | A fresh process cannot publish authentication from a persisted old credential; Ready begins only after successful cleanup |
+| I10 DeleteAuthority | Every credential deletion is caused by Bootstrap, Logout, CancelRefresh, RetryCleanup, cleanup after a storage failure, or `RefreshRejected` for the current slot (contract v5) |
 
 `I6` is a publication-time property, not an assertion that old pixels instantaneously disappear at the start of every store operation. During Logout, SigningOut publication is acknowledged before deletion. During initial Login, SignedOut remains until store and managed work finish. During refresh credential replacement, an existing same-account auth screen may remain visible until next publication. Stable Observe and receipts are the complete observation boundary.
 
@@ -211,7 +212,7 @@ Run creation's `attemptId` and scenario inventory determine allowed process IDs 
 
 Delay is a server hold/release barrier, not a sleep duration. The controller waits for `held` before Logout; waits for the app's successful Logout receipt before releasing. `releaseAccepted` and `written` alone do not establish app delivery; require the app's `transportReceived` and `completionProcessed` events. There is one HTTP response per request. **Duplicate delivery is modeled explicitly in the app's demo ingress adapter** by replaying the same captured completion/slot once after a real HTTP response; never claim HTTP delivered multiple responses. Hold-at-ingress, replay and fault injection are enabled only in Debug and recorded as test seams.
 
-Platform transport defaults: connect timeout 10s, total/read response budget 75s, server hold 60s. Actual deadline values and timeout errors appear in evidence. HTTP 401/500, invalid JSON, wrong echo/account/token shape, disconnect and timeout become `Failure(code)` tied to the captured slot. No retry. `URLSessionTask.cancel` and `HttpURLConnection.disconnect` are best effort. A callback after cancellation still passes through the same coordinator eligibility check. The main post-Logout success/failure scenarios set `cancelOnLogout=false` so physical cancellation cannot hide a bad commit path.
+Platform transport defaults: connect timeout 10s, total/read response budget 75s, server hold 60s. Actual deadline values and timeout errors appear in evidence. HTTP 401/500, invalid JSON, wrong echo/account/token shape, disconnect and timeout become `Failure(code)` (contract v5 maps each code to an event in `integration/contract.json`, `refreshFailures`) tied to the captured slot. No retry. `URLSessionTask.cancel` and `HttpURLConnection.disconnect` are best effort. A callback after cancellation still passes through the same coordinator eligibility check. The main post-Logout success/failure scenarios set `cancelOnLogout=false` so physical cancellation cannot hide a bad commit path.
 
 ## 8. Frozen scenarios and evidence
 
@@ -236,8 +237,10 @@ Trace completeness requires start/end markers, frozen command inventory, all req
 | APP-10-RECOVER-OLD | Hold A refresh → failed Logout/probe → RetryCleanup → Login B → release old response; ignored foreign/stale completion metadata and B preserved; native coverage beyond the six-command model |
 | APP-11 | Pause store/publication transaction at test barrier, enqueue Logout then Login B; prove queued commands cannot overtake prior write/clear/publication; run both store and UI pause variants |
 | APP-12-SAVED / APP-12-LOGGED-OUT | Separate concrete restart inventories: p1 saves A or completes Logout; p2 has a new process namespace, observes physical state before bootstrap clear, and ends Absent/SignedOut |
-| APP-13 | Server 500/malformed/disconnect and wrong echo validation; current request fails closed, old request cannot clear a later Login |
+| APP-13 | Contract v5: server 500, malformed body, disconnect, wrong echo and client timeout keep A0 and SignedIn; a valid 401 ends Absent/SignedOut; an old response cannot clear a later Login |
 | APP-14 | Account view/Activity recreation during held refresh; original coordinator/slot retained, no duplicate HTTP or old UI publication |
+| APP-15 | Contract v5: after a disconnect, the next Expire issues request ID 2 and its success stores A1 |
+| APP-16 | Contract v5: after a 500, the first failure is delivered again during the second refresh; request 2, Refreshing A and A0 stay |
 
 APP-02/03 are required as real HTTP + real store + rendered UI flows on both iOS Simulator and Android emulator. APP-04/05 and normal APP-01 run there too. All scenarios run on the integration adapters; OS storage failure injection uses a wrapper around the real store and is identified as injected. Actual OS-storage readback and UI observation remain separate from coordinator-generated audit events. At least APP-01/02/03 manual smoke on available physical devices is documented separately; absent physical devices do not masquerade as tested devices and do not block simulator/emulator acceptance.
 

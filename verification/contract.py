@@ -1,6 +1,13 @@
 """Independent interpreter and finite-machine validator for specification.json."""
 from itertools import product
 
+RESPONSE_EVENTS = ("RefreshSucceeded", "RefreshRejected", "RefreshUnavailable")
+# Only a confirmed rejection may discard credentials; an unknown outcome keeps the session.
+REFRESH_FAILURE_POLICY = {
+    "RefreshRejected": ("Unauthenticated", ["ClearCredentials"], "clear"),
+    "RefreshUnavailable": ("Authenticated", [], "clear"),
+}
+
 
 def _schema_errors(value, schema, root, path="$", defs=None):
     """Validate the JSON Schema subset used by contract/schema.json."""
@@ -104,7 +111,7 @@ def validate_async(spec, profile):
     rows = profile["transitions"]
     domain = set(product(states, events))
     table = {}
-    response_events = {"RefreshSucceeded", "RefreshFailed"}
+    response_events = set(RESPONSE_EVENTS)
     for row in rows:
         pair = (row["state"], row["event"])
         if pair not in domain:
@@ -117,7 +124,7 @@ def validate_async(spec, profile):
         if row["guard"] != ("activeResponse" if response else "always"):
             raise ValueError(f"async guard incoherent for {pair}")
         expected_action = ("allocate" if pair == ("Authenticated", "TokenExpired") else
-                           "clear" if pair in {("Authenticated", "Logout"), ("Refreshing", "RefreshSucceeded"), ("Refreshing", "RefreshFailed")} or (pair == ("Refreshing", "Logout") and mode == "invalidate") else
+                           "clear" if pair in {("Authenticated", "Logout")} | {("Refreshing", event) for event in RESPONSE_EVENTS} or (pair == ("Refreshing", "Logout") and mode == "invalidate") else
                            "preserve")
         if row["pendingAction"] != expected_action:
             raise ValueError(f"async pending action incoherent for {pair}")
@@ -130,6 +137,9 @@ def validate_async(spec, profile):
             want = ("Unauthenticated", ["ClearCredentials"], "clear") if mode == "invalidate" else ("Refreshing", [], "preserve")
             if (row["nextState"], row["effects"], row["pendingAction"]) != want:
                 raise ValueError(f"async Refreshing Logout must exactly implement {mode} policy")
+        if row["state"] == "Refreshing" and row["event"] in REFRESH_FAILURE_POLICY:
+            if (row["nextState"], row["effects"], row["pendingAction"]) != REFRESH_FAILURE_POLICY[row["event"]]:
+                raise ValueError(f"async Refreshing {row['event']} must exactly implement the refresh failure policy")
         table[pair] = row
     core_rows = {(row["state"], row["event"]): (row["nextState"], row["effects"]) for row in spec["transitions"]}
     for pair, row in table.items():
@@ -141,7 +151,7 @@ def validate_async(spec, profile):
     if missing:
         raise ValueError(f"missing async transition for {sorted(missing)[0]}")
     if set(events) - response_events != {"LoginSucceeded", "Logout", "TokenExpired"} or not response_events <= set(events):
-        raise ValueError("async event alphabet must contain three simple and two response events")
+        raise ValueError("async event alphabet must contain three simple and three response events")
     if profile["verification"]["exhaustiveMaxLength"] != 5:
         raise ValueError("async exhaustiveMaxLength must be 5")
     ids = profile["verification"]["responseIds"]

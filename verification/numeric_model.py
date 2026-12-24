@@ -10,6 +10,7 @@ from pathlib import Path
 from verification.async_contract import step
 
 OWNERS = ('A','B')
+RESPONSES = ('RefreshSucceeded','RefreshRejected','RefreshUnavailable')
 BOUND = 3
 
 
@@ -23,7 +24,7 @@ def independent_reduce(spec, local, owner, event, mutant=None):
     effects, rejection = [], None
     name = event['event']
     if name == 'Snapshot': return local, {'snapshot':snapshot(local),'effects':[],'rejection':None}
-    response = name in ('RefreshSucceeded','RefreshFailed')
+    response = name in RESPONSES
     foreign = response and event['tokenOwner'] != owner
     if foreign and mutant != 'owner-check-removed':
         return local, {'snapshot':snapshot(local),'effects':[],'rejection':'ForeignRequest'}
@@ -45,6 +46,8 @@ def independent_reduce(spec, local, owner, event, mutant=None):
                 if effect == 'RequestTokenRefresh': effects.append({'effect':effect,'requestId':allocated})
                 else: effects.append({'effect':effect})
     if mutant == 'reset-on-logout' and name == 'Logout': allocator = 1
+    if mutant == 'unavailable-clears-credentials' and enabled and name == 'RefreshUnavailable':
+        state, effects = 'Unauthenticated', [{'effect':'ClearCredentials'}]
     new = (state,pending,allocator,frozenset(issued))
     return new, {'snapshot':snapshot(new),'effects':effects,'rejection':rejection}
 
@@ -65,11 +68,12 @@ def invariant(before, after, owner, event, result):
     rank = lambda ident: BOUND+1 if ident is None else ident
     if rank(allocator) < rank(before[2]): return 'AllocatorMonotonicity'
     if allocator is not None and any(i >= allocator for i in issued): return 'AllocatorMonotonicity'
-    if event['event'] in ('RefreshSucceeded','RefreshFailed'):
+    if event['event'] in RESPONSES:
         if event['tokenOwner'] != owner:
             if after != before or result['effects'] or result['rejection'] != 'ForeignRequest': return 'OwnerIsolation'
         elif before[0] != 'Refreshing' or before[1] != event['requestId']:
             if after != before or result['effects'] or result['rejection'] is not None: return 'StaleResponseSafety'
+    if event['event'] == 'RefreshUnavailable' and any(effect['effect'] == 'ClearCredentials' for effect in result['effects']): return 'UnavailableKeepsCredentials'
     for effect in result['effects']:
         if effect['effect'] == 'RequestTokenRefresh' and effect['requestId'] in before[3]: return 'NoIdReuse'
     if event['event'] == 'TokenExpired' and before[0] == 'Authenticated' and before[2] is None:
@@ -83,12 +87,12 @@ def actions(product_state):
         for event in ('LoginSucceeded','Logout','TokenExpired','Snapshot'):
             yield owner, {'event':event}
         for token_owner,ident in issued:
-            for event in ('RefreshSucceeded','RefreshFailed'):
+            for event in RESPONSES:
                 yield owner, {'event':event,'tokenOwner':token_owner,'requestId':ident}
 
 
 def explore(spec, mutant=None):
-    if mutant not in (None,'reset-on-logout','owner-check-removed'): raise ValueError('unknown mutant')
+    if mutant not in (None,'reset-on-logout','owner-check-removed','unavailable-clears-credentials'): raise ValueError('unknown mutant')
     if spec['async']['initialState'] != 'Unauthenticated' or spec['async']['requestIdMin'] != 1:
         raise ValueError('finite instantiation requires Unauthenticated and min=1')
     start = tuple(('Unauthenticated',None,1,frozenset()) for _ in OWNERS)
@@ -123,8 +127,8 @@ def main():
     parser.add_argument('--spec',default=str(root/'contract/specification.json')); parser.add_argument('--output',required=True)
     args = parser.parse_args(); out = Path(args.output); out.mkdir(parents=True,exist_ok=True)
     spec = json.loads(Path(args.spec).read_text())
-    results = {'base':explore(spec),'reset-on-logout':explore(spec,'reset-on-logout'),'owner-check-removed':explore(spec,'owner-check-removed')}
-    passed = results['base']['verdict'] == 'PASS' and results['reset-on-logout'].get('invariant') == 'AllocatorMonotonicity' and results['owner-check-removed'].get('invariant') == 'OwnerIsolation'
+    results = {'base':explore(spec),'reset-on-logout':explore(spec,'reset-on-logout'),'owner-check-removed':explore(spec,'owner-check-removed'),'unavailable-clears-credentials':explore(spec,'unavailable-clears-credentials')}
+    passed = results['base']['verdict'] == 'PASS' and results['reset-on-logout'].get('invariant') == 'AllocatorMonotonicity' and results['owner-check-removed'].get('invariant') == 'OwnerIsolation' and results['unavailable-clears-credentials'].get('invariant') == 'UnavailableKeepsCredentials'
     report = {'verdict':'PASS' if passed else 'FAIL','results':results}
     (out/'numeric-report.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(report,indent=2)); return 0 if passed else 1

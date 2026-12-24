@@ -77,7 +77,7 @@
           "phase": 3,
           "after": [],
           "event": {
-            "event": "RefreshFailed",
+            "event": "RefreshRejected",
             "tokenRef": {
               "operationId": "b-issue",
               "effectIndex": 0
@@ -357,7 +357,7 @@
           "phase": 2,
           "after": [],
           "event": {
-            "event": "RefreshFailed",
+            "event": "RefreshRejected",
             "tokenRef": {
               "operationId": "issue",
               "effectIndex": 0
@@ -428,7 +428,7 @@
           "phase": 2,
           "after": [],
           "event": {
-            "event": "RefreshFailed",
+            "event": "RefreshRejected",
             "tokenRef": {
               "operationId": "issue",
               "effectIndex": 0
@@ -442,7 +442,7 @@
           "phase": 2,
           "after": [],
           "event": {
-            "event": "RefreshFailed",
+            "event": "RefreshRejected",
             "tokenRef": {
               "operationId": "issue",
               "effectIndex": 0
@@ -456,7 +456,7 @@
           "phase": 2,
           "after": [],
           "event": {
-            "event": "RefreshFailed",
+            "event": "RefreshRejected",
             "tokenRef": {
               "operationId": "issue",
               "effectIndex": 0
@@ -470,7 +470,7 @@
           "phase": 2,
           "after": [],
           "event": {
-            "event": "RefreshFailed",
+            "event": "RefreshRejected",
             "tokenRef": {
               "operationId": "issue",
               "effectIndex": 0
@@ -484,7 +484,200 @@
           "phase": 2,
           "after": [],
           "event": {
-            "event": "RefreshFailed",
+            "event": "RefreshRejected",
+            "tokenRef": {
+              "operationId": "issue",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "final",
+          "owner": "A",
+          "kind": "snapshot",
+          "phase": 3,
+          "after": []
+        }
+      ]
+    },
+    {
+      "id": "logout-vs-unavailable",
+      "seed": 0,
+      "owners": [
+        {
+          "id": "A",
+          "nextRequestId": 1
+        }
+      ],
+      "concurrentPhases": [
+        2
+      ],
+      "operations": [
+        {
+          "id": "login",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 0,
+          "after": [],
+          "event": {
+            "event": "LoginSucceeded"
+          }
+        },
+        {
+          "id": "issue",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 1,
+          "after": [],
+          "event": {
+            "event": "TokenExpired"
+          }
+        },
+        {
+          "id": "logout",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "Logout"
+          }
+        },
+        {
+          "id": "response",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "RefreshUnavailable",
+            "tokenRef": {
+              "operationId": "issue",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "during",
+          "owner": "A",
+          "kind": "snapshot",
+          "phase": 2,
+          "after": []
+        },
+        {
+          "id": "logout-extra-01",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "Logout"
+          }
+        },
+        {
+          "id": "logout-extra-02",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "Logout"
+          }
+        },
+        {
+          "id": "logout-extra-03",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "Logout"
+          }
+        },
+        {
+          "id": "logout-extra-04",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "Logout"
+          }
+        },
+        {
+          "id": "logout-extra-05",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "Logout"
+          }
+        },
+        {
+          "id": "response-extra-01",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "RefreshUnavailable",
+            "tokenRef": {
+              "operationId": "issue",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "response-extra-02",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "RefreshUnavailable",
+            "tokenRef": {
+              "operationId": "issue",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "response-extra-03",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "RefreshUnavailable",
+            "tokenRef": {
+              "operationId": "issue",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "response-extra-04",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "RefreshUnavailable",
+            "tokenRef": {
+              "operationId": "issue",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "response-extra-05",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "RefreshUnavailable",
             "tokenRef": {
               "operationId": "issue",
               "effectIndex": 0
@@ -582,7 +775,7 @@
           "phase": 6,
           "after": [],
           "event": {
-            "event": "RefreshFailed",
+            "event": "RefreshRejected",
             "tokenRef": {
               "operationId": "old-issue",
               "effectIndex": 0
@@ -870,7 +1063,7 @@
           "phase": 6,
           "after": [],
           "event": {
-            "event": "RefreshFailed",
+            "event": "RefreshRejected",
             "tokenRef": {
               "operationId": "last-issue",
               "effectIndex": 0
@@ -970,6 +1163,150 @@
           "owner": "A",
           "kind": "snapshot",
           "phase": 6,
+          "after": []
+        }
+      ]
+    },
+    {
+      "id": "unavailable-then-retry",
+      "seed": 0,
+      "owners": [
+        {
+          "id": "A",
+          "nextRequestId": 1
+        },
+        {
+          "id": "B",
+          "nextRequestId": 1
+        }
+      ],
+      "concurrentPhases": [],
+      "operations": [
+        {
+          "id": "a-login",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 0,
+          "after": [],
+          "event": {
+            "event": "LoginSucceeded"
+          }
+        },
+        {
+          "id": "b-login",
+          "owner": "B",
+          "kind": "handle",
+          "phase": 0,
+          "after": [],
+          "event": {
+            "event": "LoginSucceeded"
+          }
+        },
+        {
+          "id": "a-issue",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 1,
+          "after": [],
+          "event": {
+            "event": "TokenExpired"
+          }
+        },
+        {
+          "id": "b-issue",
+          "owner": "B",
+          "kind": "handle",
+          "phase": 1,
+          "after": [],
+          "event": {
+            "event": "TokenExpired"
+          }
+        },
+        {
+          "id": "foreign-unavailable",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 2,
+          "after": [],
+          "event": {
+            "event": "RefreshUnavailable",
+            "tokenRef": {
+              "operationId": "b-issue",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "unavailable",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 3,
+          "after": [],
+          "event": {
+            "event": "RefreshUnavailable",
+            "tokenRef": {
+              "operationId": "a-issue",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "late-rejection",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 4,
+          "after": [],
+          "event": {
+            "event": "RefreshRejected",
+            "tokenRef": {
+              "operationId": "a-issue",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "retry",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 5,
+          "after": [],
+          "event": {
+            "event": "TokenExpired"
+          }
+        },
+        {
+          "id": "duplicate-unavailable",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 6,
+          "after": [],
+          "event": {
+            "event": "RefreshUnavailable",
+            "tokenRef": {
+              "operationId": "a-issue",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "retry-success",
+          "owner": "A",
+          "kind": "handle",
+          "phase": 7,
+          "after": [],
+          "event": {
+            "event": "RefreshSucceeded",
+            "tokenRef": {
+              "operationId": "retry",
+              "effectIndex": 0
+            }
+          }
+        },
+        {
+          "id": "final",
+          "owner": "A",
+          "kind": "snapshot",
+          "phase": 8,
           "after": []
         }
       ]

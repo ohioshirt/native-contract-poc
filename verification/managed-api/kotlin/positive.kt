@@ -13,7 +13,8 @@ fun main() {
     }
     check(result.effects.size == 1)
     session.handle(ManagedEvent.RefreshSucceeded(request))
-    session.handle(ManagedEvent.RefreshFailed(request))
+    session.handle(ManagedEvent.RefreshRejected(request))
+    session.handle(ManagedEvent.RefreshUnavailable(request))
     val snapshot = session.snapshot()
     check(snapshot.state == AsyncState.Authenticated)
     check(snapshot.pendingRequestId == null && snapshot.nextRequestId == 2L)

@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from verification.contract import validate_async
+from verification.contract import RESPONSE_EVENTS, validate_async
 from verification.formal.runner import LOCK, ensure_jar
 from verification.io import load_contract
 from verification.formal.bridge import tla_string
@@ -36,8 +36,8 @@ def render_data(spec):
     return ("---------------- MODULE AsyncContractData ----------------\n"
             "EXTENDS Sequences\n"
             f"States == {_set(spec['states'])}\nEvents == {_set(spec['events'])}\nEffects == {_set(effects)}\n"
-            f"SimpleEvents == {_set([event for event in spec['events'] if event not in ('RefreshSucceeded', 'RefreshFailed')])}\n"
-            f"ResponseEvents == {_set([event for event in spec['events'] if event in ('RefreshSucceeded', 'RefreshFailed')])}\n"
+            f"SimpleEvents == {_set([event for event in spec['events'] if event not in RESPONSE_EVENTS])}\n"
+            f"ResponseEvents == {_set([event for event in spec['events'] if event in RESPONSE_EVENTS])}\n"
             f"InitialState == {tla_string(profile['initialState'])}\n"
             f"LogoutMode == {tla_string(profile['logoutWhileRefreshing'])}\n"
             f"MaxEffects == {spec['invariants']['maxEffectsPerStep']}\n"
@@ -64,7 +64,7 @@ def prepare_output(path):
 
 def _run_tlc(work, jar, label, out):
     cfg = work / "AsyncSession.cfg"
-    cfg.write_text("SPECIFICATION Spec\nINVARIANT StateClosed\nINVARIANT PendingExactlyRefreshing\nINVARIANT EventClosed\nINVARIANT ResponseClassClosed\nINVARIANT EffectsClosed\nINVARIANT CurrentRequiresPending\nINVARIANT StaleResponseSafety\nINVARIANT RejectedAtomic\nINVARIANT LogoutPolicy\nINVARIANT RowTransitionSound\n")
+    cfg.write_text("SPECIFICATION Spec\nINVARIANT StateClosed\nINVARIANT PendingExactlyRefreshing\nINVARIANT EventClosed\nINVARIANT ResponseClassClosed\nINVARIANT EffectsClosed\nINVARIANT CurrentRequiresPending\nINVARIANT StaleResponseSafety\nINVARIANT RejectedAtomic\nINVARIANT LogoutPolicy\nINVARIANT RefreshFailurePolicy\nINVARIANT RowTransitionSound\n")
     command = ["java", "-cp", str(jar), "tlc2.TLC", "-workers", "1", "-config", str(cfg), str(work / "AsyncSession.tla")]
     started = time.time()
     timed_out = False
@@ -150,19 +150,19 @@ def parse_counterexample(text):
     return states
 
 
-def validate_trace(states, spec, stale_fault=False, *, logout_fault=False):
+def validate_trace(states, spec, stale_fault=False, *, logout_fault=False, unavailable_fault=False):
     if not isinstance(states, list) or not states:
         raise ValueError("TLC trace must contain an initial state")
     profile = spec["async"]
     required = _VAR_NAMES
-    allowed_responses = {"RefreshSucceeded", "RefreshFailed"}
+    allowed_responses = set(RESPONSE_EVENTS)
     allowed_simple = set(spec["events"]) - allowed_responses
     rows = {(row["state"], row["event"]): row for row in profile["transitions"]}
     initial = states[0]
     if initial != {"state": profile["initialState"], "pending": False, "previousState": profile["initialState"], "previousPending": False,
                    "event": "__initial__", "responseClass": "NA", "effects": (), "rejection": "__none__"}:
         raise ValueError("TLC trace initial state mismatch")
-    if stale_fault and logout_fault:
+    if stale_fault + logout_fault + unavailable_fault > 1:
         raise ValueError("negative controls must be isolated")
     witnessed_final_fault = False
     for index, row_state in enumerate(states[1:], start=1):
@@ -191,6 +191,13 @@ def validate_trace(states, spec, stale_fault=False, *, logout_fault=False):
                               "event": "Logout", "responseClass": "NA", "effects": (), "rejection": "__none__"}
             if profile["logoutWhileRefreshing"] != "invalidate" or prev["state"] != "Refreshing" or not prev["pending"] or row_state != expected_fault:
                 raise ValueError("negative Logout trace differs from exact injected ignored-invalidation step")
+            witnessed_final_fault = True
+            continue
+        if unavailable_fault and index == len(states) - 1:
+            expected_fault = {"state": "Unauthenticated", "pending": False, "previousState": "Refreshing", "previousPending": True,
+                              "event": "RefreshUnavailable", "responseClass": "CURRENT", "effects": ("ClearCredentials",), "rejection": "__none__"}
+            if prev["state"] != "Refreshing" or not prev["pending"] or row_state != expected_fault:
+                raise ValueError("negative RefreshUnavailable trace differs from exact injected credential clear")
             witnessed_final_fault = True
             continue
         row = rows.get((prev["state"], event))
@@ -229,6 +236,8 @@ def validate_trace(states, spec, stale_fault=False, *, logout_fault=False):
             raise ValueError("TLC transition differs from canonical async row")
     if logout_fault and (len(states) < 2 or not witnessed_final_fault):
         raise ValueError("negative TLC trace must end with ignored Logout invalidation")
+    if unavailable_fault and (len(states) < 2 or not witnessed_final_fault):
+        raise ValueError("negative TLC trace must end with a credential clear on RefreshUnavailable")
     if stale_fault and (len(states) < 2 or not witnessed_final_fault):
         raise ValueError("negative TLC trace must end with an observed stale-response Apply violation")
     return True
@@ -301,18 +310,38 @@ def run(output, jar_path=None):
         raise RuntimeError("negative Logout control did not violate named LogoutPolicy")
     logout_trace = parse_counterexample(logout_text)
     validate_trace(logout_trace, spec, logout_fault=True)
+    unavailable_negative = out / "negative-unavailable"
+    unavailable_negative.mkdir()
+    (unavailable_negative / "AsyncContractData.tla").write_text(data)
+    anchor = '  /\\ pending\n  /\\ Apply(row, "CURRENT")'
+    replacement = ('  /\\ pending\n'
+                   '  /\\ IF row.event = "RefreshUnavailable"\n'
+                   '     THEN Observe("Unauthenticated", FALSE, << "ClearCredentials" >>, NoRejection, "CURRENT", row.event)\n'
+                   '     ELSE Apply(row, "CURRENT")')
+    if base.count(anchor) != 1: raise RuntimeError("RefreshUnavailable mutation anchor must be unique")
+    (unavailable_negative / "AsyncSession.tla").write_text(base.replace(anchor, replacement, 1))
+    unavailable = _run_tlc(unavailable_negative, jar, "negative-unavailable-tlc", out)
+    unavailable_text = unavailable["stdout"] + "\n" + unavailable["stderr"]
+    (out / "negative-unavailable-counterexample.txt").write_text(unavailable_text)
+    if unavailable["timedOut"]: raise RuntimeError("negative RefreshUnavailable TLC timed out")
+    if unavailable["exit"] != 12 or "Invariant RefreshFailurePolicy is violated." not in unavailable_text:
+        raise RuntimeError("negative RefreshUnavailable control did not violate named RefreshFailurePolicy")
+    unavailable_trace = parse_counterexample(unavailable_text)
+    validate_trace(unavailable_trace, spec, unavailable_fault=True)
     meta.update({"generatedDataSha256": hashlib.sha256(data.encode()).hexdigest(),
             "positiveStateCountsFromTLC": {"generated": int(counts[0][0]), "distinct": int(counts[0][1])},
-            "negativeCounterexampleStates": len(trace), "logoutNegativeCounterexampleStates": len(logout_trace), "abstraction": "pending boolean; CURRENT means routed equality with active ID; IDs themselves and numeric refinement omitted; calls serialized"}
+            "negativeCounterexampleStates": len(trace), "logoutNegativeCounterexampleStates": len(logout_trace),
+            "unavailableNegativeCounterexampleStates": len(unavailable_trace), "abstraction": "pending boolean; CURRENT means routed equality with active ID; IDs themselves and numeric refinement omitted; calls serialized"}
     )
     (out / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
-    report = {"status": "PASS", **meta, "negativeControl": "named StaleResponseSafety and LogoutPolicy counterexamples parsed and validated"}
+    report = {"status": "PASS", **meta, "negativeControl": "named StaleResponseSafety, LogoutPolicy and RefreshFailurePolicy counterexamples parsed and validated"}
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     (out / "report.md").write_text("# Async correlation formal verification\n\nStatus: **PASS**\n\n"
         f"- TLC `{lock['release']}` / `{lock['tlcVersion']}`; JAR SHA-256 `{jar_hash}`\n"
         f"- Positive exploration: {counts[0][0]} generated, {counts[0][1]} distinct states (captured from TLC output).\n"
         f"- Negative control: `StaleResponseSafety` counterexample validated across {len(trace)} states.\n"
         f"- Negative Logout control: `LogoutPolicy` counterexample validated across {len(logout_trace)} states.\n"
+        f"- Negative RefreshUnavailable control: `RefreshFailurePolicy` counterexample validated across {len(unavailable_trace)} states.\n"
         "- Abstraction: pending is Boolean. CURRENT represents a correctly routed response equal to the active request ID; STALE represents every nonmatching/duplicate/unissued response. IDs, numeric exhaustion refinement, native implementation refinement, concurrency and liveness are not claimed. Request allocation may nondeterministically reject atomically to represent exhaustion.\n"
         "- Raw TLC stdout/stderr and counterexample: `positive-tlc.json`, `negative-tlc.json`, `negative-counterexample.txt`.\n")
     return report
@@ -324,7 +353,7 @@ def _write_failure_report(path, error):
     meta_path = out / "metadata.json"
     meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
     report = {"status": "FAIL", "error": f"{type(error).__name__}: {error}", "metadata": meta}
-    for label in ("positive-tlc", "negative-tlc", "negative-logout-tlc"):
+    for label in ("positive-tlc", "negative-tlc", "negative-logout-tlc", "negative-unavailable-tlc"):
         result_path = out / f"{label}.json"
         if result_path.is_file(): report[label] = json.loads(result_path.read_text())
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -339,7 +368,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         report = run(args.output, args.jar)
-        print(f"PASS: async TLC; {report['positiveStateCountsFromTLC']['distinct']} distinct states; validated StaleResponseSafety and LogoutPolicy counterexamples")
+        print(f"PASS: async TLC; {report['positiveStateCountsFromTLC']['distinct']} distinct states; validated StaleResponseSafety, LogoutPolicy and RefreshFailurePolicy counterexamples")
         return 0
     except Exception as error:
         try: _write_failure_report(args.output, error)

@@ -44,7 +44,7 @@ def probe_groups(spec):
     yield "baseline", rows, 0
     yield from extensions("", list(prefixes(rows, traces)))
     boundary = []
-    for kind in ("RefreshSucceeded", "RefreshFailed"):
+    for kind in ("RefreshSucceeded", "RefreshRejected"):
         events = [LOGIN, EXPIRE, response("RefreshSucceeded", MAX_ID - 1),
                   EXPIRE, response(kind, MAX_ID - 1)]
         row = {"scenario": kind, "nextRequestId": MAX_ID - 1, "events": events}

@@ -20,7 +20,7 @@ def groups(spec):
     yield "search", list(search())
     yield "independent", [{"scenario": "reissue-after-old-failure", "nextRequestId": 1,
                            "events": [LOGIN, EXPIRE, response("RefreshSucceeded", 1), EXPIRE,
-                                      response("RefreshFailed", 1), response("RefreshSucceeded", 2), EXPIRE]}]
+                                      response("RefreshRejected", 1), response("RefreshSucceeded", 2), EXPIRE]}]
     yield "logout", [extended]
 
 

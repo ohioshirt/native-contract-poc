@@ -6,7 +6,7 @@ from pathlib import Path
 from time import perf_counter
 
 from verification.async_contract import (
-    MAX_ID, RESPONSES, _wire_shape_errors, compare_documents, oracle, validate_input, validate_output,
+    MAX_ID, _wire_shape_errors, compare_documents, oracle, validate_input, validate_output,
 )
 from verification.async_verify import ROOT, _run
 from verification.io import load_contract, read_document, write_document
@@ -34,17 +34,19 @@ def pair(name, seed, events, k):
     yield translate(row, k)
 
 
+# Issue #3 pins 64 pairs and 12 detections, so its input domain does not grow with the contract.
+SEARCH_RESPONSES = ("RefreshSucceeded", "RefreshRejected")
 LOGIN = {"event": "LoginSucceeded"}
 EXPIRE = {"event": "TokenExpired"}
 
 
 def fixed():
-    yield from pair("fixed", 4, [LOGIN, EXPIRE, response("RefreshFailed", 1),
+    yield from pair("fixed", 4, [LOGIN, EXPIRE, response("RefreshRejected", 1),
                                  response("RefreshSucceeded", 4)], 100)
 
 
 def search():
-    for seed, old, current, k in product(range(1, 9), RESPONSES, RESPONSES, (1, 1 << 53)):
+    for seed, old, current, k in product(range(1, 9), SEARCH_RESPONSES, SEARCH_RESPONSES, (1, 1 << 53)):
         stale = response(old, seed)
         done = response(current, seed + 1)
         yield from pair(f"{seed}/{old}/{current}/{k}", seed, [
