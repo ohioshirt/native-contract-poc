@@ -21,6 +21,8 @@ from integration.tests._history_fixtures import (
     make_app10_recover_old_trace,
     make_app11_trace,
     make_app13_trace,
+    make_app15_trace,
+    make_app16_trace,
     make_app12_trace,
     make_ctrl_n2_trace,
     make_ctrl_n3_trace,
@@ -273,13 +275,57 @@ class IndependentCheckerTests(unittest.TestCase):
         received["failureCode"] = "malformed"
         mismatch = check_trace(self.contract, scenario, trace, server, observations)
         self.assertEqual(mismatch["classification"], "SEMANTIC_FAIL")
-        self.assertIn("I8", {item["invariant"] for item in mismatch["violations"]})
+        self.assertIn("I10", {item["invariant"] for item in mismatch["violations"]})
 
         trace, server, observations = make_app13_trace("http500-current")
         received = next(event for event in trace["events"] if event["kind"] == "transportReceived")
         received.pop("failureCode")
         malformed = check_trace(self.contract, scenario, trace, server, observations)
         self.assertEqual(malformed["classification"], "INVALID_HISTORY")
+
+    def test_v4_failure_handling_violates_delete_authority(self):
+        scenario = self.scenarios["APP-13"]
+        for variant in ("http500-current", "malformed-current", "disconnect-current", "wrong-correlation-current", "timeout-current"):
+            with self.subTest(variant=variant):
+                trace, server, observations = make_app13_trace(variant, v4=True)
+                report = check_trace(self.contract, scenario, trace, server, observations)
+                self.assertEqual(report["classification"], "SEMANTIC_FAIL")
+                first = report["violations"][0]
+                self.assertEqual((first["invariant"], first["actual"]), ("I10", "RefreshFailed"))
+                self.assertIn("RefreshUnavailable", first["expected"])
+
+    def test_delete_after_refresh_unavailable_violates_delete_authority(self):
+        trace, server, observations = make_app13_trace("disconnect-current", unsafe_clear=True)
+        report = check_trace(self.contract, self.scenarios["APP-13"], trace, server, observations)
+        self.assertEqual(report["classification"], "SEMANTIC_FAIL")
+        self.assertIn("I10", {item["invariant"] for item in report["violations"]})
+
+    def test_failure_code_must_select_its_frozen_managed_event(self):
+        trace, server, observations = make_app13_trace("rejected-current")
+        for event in trace["events"]:
+            if event["kind"] == "transportReceived":
+                event["failureCode"] = "malformed"
+        report = check_trace(self.contract, self.scenarios["APP-13"], trace, server, observations)
+        self.assertEqual(report["classification"], "SEMANTIC_FAIL")
+
+    def test_client_timeout_contradicts_an_answered_request(self):
+        trace, server, observations = make_app13_trace("timeout-current")
+        tag = server[0]["requestTag"]
+        server.append({"runId": trace["runId"], "sequence": 2, "kind": "releaseAccepted", "requestTag": tag, "outcome": "failure"})
+        report = check_trace(self.contract, self.scenarios["APP-13"], trace, server, observations)
+        self.assertEqual(report["classification"], "INVALID_HISTORY")
+
+    def test_refresh_continues_after_an_unknown_outcome(self):
+        for scenario_id, make in (("APP-15", make_app15_trace), ("APP-16", make_app16_trace)):
+            with self.subTest(scenario=scenario_id):
+                self.assertEqual(self.check(scenario_id, *make())["classification"], "PASS")
+
+    def test_reused_request_id_after_unavailable_is_not_pass(self):
+        trace, server, observations = make_app15_trace()
+        for event in trace["events"]:
+            if event["kind"] == "slotIssued" and event["requestId"] == 2:
+                event.update(requestId=1, wireRequestId="1")
+        self.assertNotEqual(self.check("APP-15", trace, server, observations)["classification"], "PASS")
 
     def test_all_app09_variants_require_fault_receipt_and_store_expectation(self):
         scenario = self.scenarios["APP-09"]

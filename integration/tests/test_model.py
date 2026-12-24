@@ -26,7 +26,7 @@ class StaticManagedOracleRegressions(unittest.TestCase):
             ("Refreshing", 2, 3),
         ]
         for state, pending, next_id in cases:
-            for event_name in ("RefreshSucceeded", "RefreshFailed"):
+            for event_name in ("RefreshSucceeded", "RefreshRejected", "RefreshUnavailable"):
                 with self.subTest(state=state, event=event_name):
                     stale = {"event": event_name, "requestId": 1}
                     result = step(spec, state, pending, next_id, stale)
@@ -106,6 +106,9 @@ class BoundedIntegrationModelTests(unittest.TestCase):
             "queued-logout-during-pause",
             "fault-retry-cleanup",
             "restart-bootstrap-cleanup",
+            "current-unavailable-keeps-credential",
+            "retry-success-after-unavailable",
+            "duplicate-unavailable-during-retry",
         }
 
         self.assertTrue(required <= set(report["witnesses"]))
@@ -224,11 +227,22 @@ class BoundedIntegrationModelTests(unittest.TestCase):
         report = self._explore(mutant="duplicate-deferred-clear")
 
         self.assertEqual(report["classification"], "SEMANTIC_FAIL")
-        self.assert_unexpected_witnesses(report, ["I2"])
+        self.assert_unexpected_witnesses(report, ["I10", "I2"])
         self.assertEqual(report["counterexample"]["invariant"], "I4")
         self.assertIn("deferredClear(old-logout)", report["counterexample"]["trace"])
         replayed = replay_trace(report["counterexample"]["trace"], mutant="duplicate-deferred-clear")
         self.assertIn("I4", replayed["violations"])
+        self.assertEqual(replayed["state"], report["counterexample"]["finalState"])
+
+    def test_unavailable_clears_credential_mutant_has_I10_witness(self):
+        report = self._explore(mutant="unavailable-clears-credential")
+
+        self.assertEqual(report["classification"], "SEMANTIC_FAIL")
+        self.assert_unexpected_witnesses(report, [])
+        self.assertEqual(report["counterexample"]["invariant"], "I10")
+        self.assertTrue(any(action.startswith("release(") and action.endswith(",unavailable)") for action in report["counterexample"]["trace"]))
+        replayed = replay_trace(report["counterexample"]["trace"], mutant="unavailable-clears-credential")
+        self.assertIn("I10", replayed["violations"])
         self.assertEqual(replayed["state"], report["counterexample"]["finalState"])
 
     def test_unverified_publish_mutant_has_I6_witness(self):

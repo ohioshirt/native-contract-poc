@@ -18,10 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 BASELINE = "d2ce1847cb2644252f7c4d069ef9e36142bb327b"
 SHARDS = tuple(f"candidate-ios-shard-{i}" for i in range(1, 5))
 PARTITIONS = [
-    ["APP-06", "APP-13", "APP-14"],
-    ["APP-03", "APP-07", "APP-09", "APP-12-SAVED"],
-    ["APP-04", "APP-08", "APP-10", "APP-12-LOGGED-OUT"],
-    ["APP-01", "APP-02", "APP-05", "APP-10-RECOVER-OLD", "APP-11"],
+    ["APP-13", "APP-16"],
+    ["APP-03", "APP-06", "APP-09", "APP-10-RECOVER-OLD", "APP-12-SAVED"],
+    ["APP-04", "APP-07", "APP-10", "APP-12-LOGGED-OUT", "APP-14"],
+    ["APP-01", "APP-02", "APP-05", "APP-08", "APP-11", "APP-15"],
 ]
 
 
@@ -55,7 +55,7 @@ class FrozenShardTests(unittest.TestCase):
             self.assertEqual(stage["timeoutSeconds"], 1800)
             self.assertEqual(stage["expectedPlatforms"], ["ios"])
             bindings.extend(stage["expectedTraceBindings"])
-        self.assertEqual(len(bindings), 23)
+        self.assertEqual(len(bindings), 27)
         self.assertEqual(
             sorted((r["scenarioId"], r["variantId"] or "") for r in bindings),
             sorted((r["scenarioId"], r["variantId"] or "") for r in value["stages"]["candidate-ios"]["expectedTraceBindings"]),
@@ -81,8 +81,8 @@ class FrozenShardTests(unittest.TestCase):
     def test_missing_scenario_is_rejected_even_with_matching_trace_bindings(self):
         value = declared_shards()
         shard = value["stages"][SHARDS[0]]
-        shard["requiredScenarioIds"].remove("APP-14")
-        shard["expectedTraceBindings"] = [r for r in shard["expectedTraceBindings"] if r["scenarioId"] != "APP-14"]
+        shard["requiredScenarioIds"].remove("APP-16")
+        shard["expectedTraceBindings"] = [r for r in shard["expectedTraceBindings"] if r["scenarioId"] != "APP-16"]
         with self.assertRaisesRegex(protocol.ProtocolError, "shard"):
             protocol.validate_config(value)
 
@@ -121,9 +121,10 @@ class ShardExecutionTests(unittest.TestCase):
             self.assertEqual(result['classification'], 'NOT_RUN')
             copied = json.loads((output / 'scenarios.json').read_text())['scenarios']
             self.assertEqual([r['id'] for r in copied], PARTITIONS[0])
-            self.assertEqual([v['id'] for v in copied[1]['variants']], [
+            self.assertEqual([v['id'] for v in copied[0]['variants']], [
                 'http500-current', 'malformed-current', 'disconnect-current',
-                'wrong-correlation-current', 'wrong-correlation-after-login-b',
+                'wrong-correlation-current', 'timeout-current', 'rejected-current',
+                'wrong-correlation-after-login-b',
             ])
             self.assertEqual(result['scenarioDigest'], protocol.digest_bytes((output / 'scenarios.json').read_bytes()))
 

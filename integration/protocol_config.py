@@ -25,6 +25,9 @@ MODEL_REQUIRED_WITNESSES = [
     "fault-retry-cleanup",
     "restart-bootstrap-cleanup",
     "foreign-same-id",
+    "current-unavailable-keeps-credential",
+    "retry-success-after-unavailable",
+    "duplicate-unavailable-during-retry",
 ]
 MODEL_MUTANT_WITNESSES = {
     "unconditional-success-commit": ["I2", "I3", "I4"],
@@ -32,6 +35,7 @@ MODEL_MUTANT_WITNESSES = {
     "duplicate-deferred-clear": ["I4"],
     "unverified-publish": ["I6"],
     "failed-clear-ack": ["I8"],
+    "unavailable-clears-credential": ["I10"],
 }
 
 

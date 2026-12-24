@@ -14,6 +14,27 @@
     "receiptStatuses": ["Completed", "RejectedBusy", "IgnoredStale", "IgnoredForeign", "RejectedExhausted", "FaultLocked"],
     "completionOutcomes": ["success", "failure"]
   },
+  "refreshFailures": {
+    "classification": [
+      {"when": "status 500-599, whatever the body is or however it ends", "code": "server"},
+      {"when": "the client-side timeout expires before a complete response", "code": "timeout"},
+      {"when": "the connection fails or ends before a complete response", "code": "disconnected"},
+      {"when": "the body is not one valid response envelope", "code": "malformed"},
+      {"when": "runId or requestTag does not identify this request", "code": "wrongCorrelation"},
+      {"when": "status 401 with exactly the rejection envelope", "code": "rejected"},
+      {"when": "any other status, or a body that does not fit its status", "code": "malformed"},
+      {"when": "the request cannot be built", "code": "invalidRequest"}
+    ],
+    "events": {
+      "rejected": "RefreshRejected",
+      "server": "RefreshUnavailable",
+      "timeout": "RefreshUnavailable",
+      "disconnected": "RefreshUnavailable",
+      "malformed": "RefreshUnavailable",
+      "wrongCorrelation": "RefreshUnavailable",
+      "invalidRequest": "RefreshUnavailable"
+    }
+  },
   "bounds": {
     "dequeuedCommands": 6,
     "uiRevisions": 12,
@@ -34,7 +55,8 @@
     {"id": "I6", "name": "PublishAuthority", "obligation": "Authenticated publication follows verified matching storage; per-process revisions increase and prior commands cannot publish after later receipts."},
     {"id": "I7", "name": "AtMostOnce", "obligation": "Each slot commits at most once; stale, duplicate and foreign paths preserve the complete managed triple and auth projection."},
     {"id": "I8", "name": "FaultClosed", "obligation": "Unknown storage or failed cleanup cannot produce successful Logout or authenticated publication."},
-    {"id": "I9", "name": "BootstrapClosed", "obligation": "A fresh process does not expose persisted credentials before verified bootstrap cleanup."}
+    {"id": "I9", "name": "BootstrapClosed", "obligation": "A fresh process does not expose persisted credentials before verified bootstrap cleanup."},
+    {"id": "I10", "name": "DeleteAuthority", "obligation": "Credential deletion is caused only by Bootstrap, Logout, CancelRefresh, RetryCleanup, cleanup after a storage failure, or RefreshRejected for the current slot."}
   ],
   "classifications": ["PASS", "SEMANTIC_FAIL", "INVALID_HISTORY", "INFRA_FAILURE", "INCONCLUSIVE"]
 }

@@ -1004,9 +1004,10 @@ class ReproduceWrapperTests(unittest.TestCase):
         unexpected_families = {
             "unconditional-success-commit": ["I7", "I8"],
             "reentrant-consumer": [],
-            "duplicate-deferred-clear": ["I2"],
+            "duplicate-deferred-clear": ["I10", "I2"],
             "unverified-publish": ["I3"],
             "failed-clear-ack": ["I3", "I5"],
+            "unavailable-clears-credential": [],
         }
         for mutant, invariants in protocol_config.MODEL_MUTANT_WITNESSES.items():
             with self.subTest(mutant=mutant):

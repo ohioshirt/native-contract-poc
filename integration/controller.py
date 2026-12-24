@@ -966,6 +966,30 @@ def release_pending_delivery(
     raise TimeoutError("released response did not reach a terminal transport event")
 
 
+def confirm_withheld_delivery(
+    run, *, process_instance_id, controller_events, known_server_sequences, timeout_seconds=10,
+):
+    """Confirm a held request for a client-side timeout, and release nothing."""
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        server_events = append_server_controller_events(
+            run, known_server_sequences, controller_events,
+            timeout_seconds=max(0.05, deadline - time.monotonic()),
+        )
+        released = {event.get("requestTag") for event in server_events if event.get("kind") == "releaseAccepted"}
+        held = [
+            event["requestTag"] for event in server_events
+            if event.get("kind") == "requestHeld" and event.get("requestTag") not in released
+            and str(event.get("requestTag")).startswith(process_instance_id + ":refresh:")
+        ]
+        if len(held) == 1:
+            return held[0]
+        if len(held) > 1:
+            raise ValueError("a client-side timeout requires exactly one held request")
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    raise TimeoutError("the server did not hold a request for the client-side timeout")
+
+
 def _native_events_from_bytes(raw_bytes, *, process_instance_id):
     if not isinstance(raw_bytes, bytes) or not raw_bytes:
         raise ValueError("native audit file is missing or empty")
@@ -1497,7 +1521,16 @@ class NativeProgressBridge:
             self._record_replay_status(status)
         elif status["phase"] == "releaseRequested":
             command = status.get("command", "")
-            if not command.startswith("Deliver(replay,"):
+            if command.endswith(",timeout)"):
+                # The server stays silent; only the app's own timeout ends this request.
+                confirm_withheld_delivery(
+                    self.run,
+                    process_instance_id=process_id,
+                    controller_events=self.controller_events,
+                    known_server_sequences=self.known_server_sequences,
+                    timeout_seconds=self._remaining_timeout(10),
+                )
+            elif not command.startswith("Deliver(replay,"):
                 wire_tag = self._read_native_events_until(
                     process_id,
                     lambda native_events: _wire_tag_for_delivery(
@@ -1768,10 +1801,16 @@ def platform_screenshot_rows(platform_root: Path, case_root: Path, rows: list[di
     return output
 
 
+def _refresh_timeout_argument(value):
+    if type(value) is not int or not 1 <= value <= 60_000:
+        raise ValueError("refreshTimeoutMillis must be an integer from 1 to 60000")
+    return str(value)
+
+
 def _android_instrumentation_argv(
     *, serial, scenario_id, run_id, process_instance_id, launch_ordinal,
     base_url, scenario_phase, cancel_mode, scenario_inventory_sha256, control_inventory_sha256,
-    variant_id=None, store_fault=None, arm_point=None, arm_target=None,
+    variant_id=None, store_fault=None, arm_point=None, arm_target=None, refresh_timeout_millis=None,
 ):
     if not isinstance(serial, str) or not serial.strip():
         raise ValueError("an explicit Android serial is required")
@@ -1830,6 +1869,8 @@ def _android_instrumentation_argv(
         argv.extend(["-e", "storeFault", store_fault])
     if arm_point is not None:
         argv.extend(["-e", "armPoint", arm_point, "-e", "armTarget", arm_target])
+    if refresh_timeout_millis is not None:
+        argv.extend(["-e", "refreshTimeoutMillis", _refresh_timeout_argument(refresh_timeout_millis)])
     argv.append(_ANDROID_COMPONENT)
     return argv
 
@@ -1897,7 +1938,7 @@ def _ios_launch_environment(
     *, scenario_id, run_id, process_instance_id, launch_ordinal, base_url,
     scenario_phase, cancel_mode, scenario_inventory_path, scenario_inventory_sha256,
     control_inventory_path, control_inventory_sha256, variant_id=None,
-    store_fault=None, arm_point=None, arm_target=None,
+    store_fault=None, arm_point=None, arm_target=None, refresh_timeout_millis=None,
 ):
     if process_instance_id != android_process_instance_id(
         process_instance_id.split("/", 1)[0] if isinstance(process_instance_id, str) else "",
@@ -1945,6 +1986,9 @@ def _ios_launch_environment(
         "NATIVE_CONTRACT_STORE_FAULT": store_fault,
         "NATIVE_CONTRACT_ARM_POINT": arm_point,
         "NATIVE_CONTRACT_ARM_TARGET": arm_target,
+        "NATIVE_CONTRACT_REFRESH_TIMEOUT_MILLIS": (
+            None if refresh_timeout_millis is None else _refresh_timeout_argument(refresh_timeout_millis)
+        ),
     }
     native_environment.update({key: value for key, value in optional.items() if value is not None})
     return {"TEST_RUNNER_" + key: value for key, value in native_environment.items()}
@@ -2834,7 +2878,7 @@ def _remaining_seconds(deadline):
 
 def _android_scenario_argv(
     *, serial, scenario_id, run_id, process_id, ordinal, base_url, phase,
-    cancel_mode, scenario_digest, control_digest, variant_id, store_fault,
+    cancel_mode, scenario_digest, control_digest, variant_id, store_fault, refresh_timeout_millis=None,
 ):
     arm_point, arm_target = ("beforeBootstrapClear", "bootstrap") if ordinal == 2 and scenario_id.startswith("APP-12-") else (None, None)
     return _android_instrumentation_argv(
@@ -2852,12 +2896,13 @@ def _android_scenario_argv(
         store_fault=store_fault,
         arm_point=arm_point,
         arm_target=arm_target,
+        refresh_timeout_millis=refresh_timeout_millis,
     )
 
 
 def _launch_environment(
     *, platform, candidate, scenario_id, run_id, process_id, ordinal, base_url,
-    cancel_mode, variant_id, store_fault, scenario_digest, control_digest,
+    cancel_mode, variant_id, store_fault, scenario_digest, control_digest, refresh_timeout_millis=None,
 ):
     phase = "single"
     if scenario_id.startswith("APP-12-"):
@@ -2880,6 +2925,7 @@ def _launch_environment(
             store_fault=store_fault,
             arm_point=arm_point,
             arm_target=arm_target,
+            refresh_timeout_millis=refresh_timeout_millis,
         )
     return {}
 
@@ -2987,6 +3033,7 @@ def _run_case(
                     control_digest=control_digest,
                     variant_id=variant_id,
                     store_fault=store_fault,
+                    refresh_timeout_millis=resolved_scenario.get("refreshTimeoutMillis"),
                 )
                 parser = AndroidInstrumentationStatusParser(
                     expected_scenario_id=scenario_id,
@@ -3020,6 +3067,7 @@ def _run_case(
                     cancel_mode=cancel_mode,
                     variant_id=variant_id,
                     store_fault=store_fault,
+                    refresh_timeout_millis=resolved_scenario.get("refreshTimeoutMillis"),
                     scenario_digest=scenario_digest,
                     control_digest=control_digest,
                 ))

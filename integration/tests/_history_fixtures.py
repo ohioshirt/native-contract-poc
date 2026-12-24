@@ -402,7 +402,7 @@ def make_app05_trace(*, unsafe_clear_b=False):
     login_b_reducer = _successful_managed(history.owner_id, "Unauthenticated", None, 2, {"event": "LoginSucceeded"}, "Authenticated", None, 2)
     login_b = history.command(5, "Login(B)", **login_b_reducer, managed_epoch_id="epoch-2", store_mutation={"operation": "replace", "cause": "Login", "epochId": "epoch-2", "before": _store("Absent"), "after": _store("Present", "B", 0)}, final_store=_store("Present", "B", 0), phase="SignedIn", account="B", version=0)
     stale_reducer = {
-        "managed_event": {"event": "RefreshFailed", "requestId": 1},
+        "managed_event": {"event": "RefreshRejected", "requestId": 1},
         "managed_pre": _managed(history.owner_id, "Authenticated", None, 2),
         "managed_result": {**_managed(history.owner_id, "Authenticated", None, 2), "effects": [], "rejection": None},
     }
@@ -457,13 +457,19 @@ def make_app05_trace(*, unsafe_clear_b=False):
     return _with_process_end_acks(trace, observations), server, observations
 
 
-def make_app13_trace(variant_id):
-    """Hand-authored complete current-fault or stale-fault APP-13 history."""
+def make_app13_trace(variant_id, *, v4=False, unsafe_clear=False):
+    """Hand-authored complete current-fault or stale-fault APP-13 history.
+
+    ``v4`` reports every failure as RefreshFailed and deletes the credential.
+    ``unsafe_clear`` reports the v5 event and still deletes the credential.
+    """
     codes = {
         "http500-current": ("Deliver(current,serverError)", "server", "http500"),
         "malformed-current": ("Deliver(current,malformed)", "malformed", "malformed"),
         "disconnect-current": ("Deliver(current,disconnected)", "disconnected", "disconnect"),
         "wrong-correlation-current": ("Deliver(current,correlationMismatch)", "wrongCorrelation", "wrongCorrelation"),
+        "timeout-current": ("Deliver(current,timeout)", "timeout", None),
+        "rejected-current": ("Deliver(current,failure)", "rejected", "failure"),
     }
     if variant_id == "wrong-correlation-after-login-b":
         trace, server, observations = make_app05_trace()
@@ -482,6 +488,8 @@ def make_app13_trace(variant_id):
         for event in trace["events"]:
             if event.get("kind") == "transportReceived":
                 event["failureCode"] = "wrongCorrelation"
+            if event.get("kind") == "managedReduced" and event["event"]["event"] == "RefreshRejected":
+                event["event"]["event"] = "RefreshUnavailable"
         server = [
             {**event, "runId": "run-app-13", **({"outcome": "wrongCorrelation"} if event.get("kind") == "releaseAccepted" else {})}
             for event in server
@@ -524,8 +532,17 @@ def make_app13_trace(variant_id):
     request_tag = process_id + ":refresh:3"
     history.command(3, "Expire", **expire, managed_epoch_id="epoch-1", slot_issued={"slotId":"slot-A1","ownerId":history.owner_id,"epochId":"epoch-1","requestId":1,"wireRequestId":"1","account":"A","seedVersion":0,"wireTag":request_tag}, final_store=_store("Present","A",0), phase="Refreshing", account="A", version=0, pending=1)
     delivery={"slotId":"slot-A1","outcome":"failure","failureCode":failure_code,"requestTag":request_tag,"ownerId":history.owner_id,"epochId":"epoch-1"}
-    failure={"managed_event":{"event":"RefreshFailed","requestId":1},"managed_pre":_managed(history.owner_id,"Refreshing",1,2),"managed_result":{**_managed(history.owner_id,"Unauthenticated",None,2),"effects":[_effect("ClearCredentials")],"rejection":None}}
-    delivered=history.command(4,command_name,**failure,managed_epoch_id="epoch-1",delivery=delivery,store_mutation={"operation":"clear","cause":"RefreshFailure","slotId":"slot-A1","epochId":"epoch-1","ownerId":history.owner_id,"before":_store("Present","A",0),"after":_store("Absent")},final_store=_store("Absent"),phase="SignedOut",status="Completed")
+    rejected=variant_id=="rejected-current"
+    event_name="RefreshFailed" if v4 else "RefreshRejected" if rejected else "RefreshUnavailable"
+    deletes=rejected or v4
+    failure={"managed_event":{"event":event_name,"requestId":1},"managed_pre":_managed(history.owner_id,"Refreshing",1,2),"managed_result":{**_managed(history.owner_id,"Unauthenticated" if deletes else "Authenticated",None,2),"effects":[_effect("ClearCredentials")] if deletes else [],"rejection":None}}
+    if deletes or unsafe_clear:
+      final_store=_store("Absent")
+      outcome={"store_mutation":{"operation":"clear","cause":"RefreshFailure","slotId":"slot-A1","epochId":"epoch-1","ownerId":history.owner_id,"before":_store("Present","A",0),"after":final_store},"phase":"SignedOut"}
+    else:
+      final_store=_store("Present","A",0)
+      outcome={"phase":"SignedIn","account":"A","version":0}
+    delivered=history.command(4,command_name,**failure,managed_epoch_id="epoch-1",delivery=delivery,final_store=final_store,status="Completed",**outcome)
     history.end()
     controller=[
       {"sequence":1,"kind":"launch","processInstanceId":process_id,"launchOrdinal":1},
@@ -537,7 +554,11 @@ def make_app13_trace(variant_id):
       {"runId":run_id,"sequence":1,"kind":"requestHeld","requestTag":request_tag,"requestId":"1"},
       {"runId":run_id,"sequence":2,"kind":"releaseAccepted","requestTag":request_tag,"outcome":release_outcome},
     ]
-    if variant_id == "http500-current":
+    if variant_id == "timeout-current":
+      # The server holds the request and never answers it.
+      del controller[2:]
+      del server[1:]
+    elif variant_id == "http500-current":
       server.extend([{ "runId":run_id,"sequence":3,"kind":"http500","requestTag":request_tag },{ "runId":run_id,"sequence":4,"kind":"responseWritten","requestTag":request_tag,"outcome":"http500" }])
       controller.append({"sequence":5,"kind":"responseWritten","processInstanceId":process_id,"requestTag":request_tag,"serverSequence":4})
     elif variant_id == "malformed-current":
@@ -557,7 +578,7 @@ def make_app13_trace(variant_id):
         {"sequence":6,"kind":"responseWritten","processInstanceId":process_id,"requestTag":request_tag,"serverSequence":4},
       ])
     else:
-      server.append({"runId":run_id,"sequence":3,"kind":"responseWritten","requestTag":request_tag,"outcome":"success"})
+      server.append({"runId":run_id,"sequence":3,"kind":"responseWritten","requestTag":request_tag,"outcome":release_outcome})
       controller.append({"sequence":5,"kind":"responseWritten","processInstanceId":process_id,"requestTag":request_tag,"serverSequence":3})
     completion=next(event for event in history.events if event.get("kind")=="completionProcessed")
     next_controller_sequence=len(controller)+1
@@ -569,8 +590,8 @@ def make_app13_trace(variant_id):
       {"sequence":next_controller_sequence+3,"kind":"terminated","processInstanceId":process_id,"launchOrdinal":1},
     ])
     observations=[
-      {"kind":"storageProbe","stepId":"APP-13-final-probe","processInstanceId":process_id,"commandRef":delivered["commandRef"],"controllerSequence":next_controller_sequence+2,"observation":_store("Absent")},
-      {"kind":"renderedView","stepId":"APP-13-final-view","processInstanceId":process_id,"revision":delivered["ack"]["revision"],"eventRef":{"processInstanceId":process_id,"localSequence":delivered["ack"]["localSequence"]},"phase":"SignedOut","account":None},
+      {"kind":"storageProbe","stepId":"APP-13-final-probe","processInstanceId":process_id,"commandRef":delivered["commandRef"],"controllerSequence":next_controller_sequence+2,"observation":final_store},
+      {"kind":"renderedView","stepId":"APP-13-final-view","processInstanceId":process_id,"revision":delivered["ack"]["revision"],"eventRef":{"processInstanceId":process_id,"localSequence":delivered["ack"]["localSequence"]},"phase":outcome["phase"],"account":outcome.get("account")},
     ]
     trace={"version":1,"runId":run_id,"scenarioId":"APP-13","variantId":variant_id,"platform":"ios","buildHash":"sha256:"+"f"*64,"processInstances":[{"processInstanceId":process_id,"launchOrdinal":1}],"controllerEvents":controller,"commandInventory":list(history.command_inventory),"events":list(history.events),"artifactPaths":["APP-13/p1/native.jsonl","APP-13/p1/ui.jsonl"]}
     return _with_process_end_acks(trace, observations),server,observations
@@ -1277,3 +1298,132 @@ def make_app06_trace():
         "artifactPaths": ["APP-06/p1/native.jsonl", "APP-06/p1/ui.jsonl"],
     }
     return _with_process_end_acks(trace, observations), server, observations
+
+
+def _refresh_slot(history, ident, request_id):
+    return {
+        "slotId": f"slot-A{request_id}", "ownerId": history.owner_id, "epochId": "epoch-1",
+        "requestId": request_id, "wireRequestId": str(request_id), "account": "A", "seedVersion": 0,
+        "wireTag": f"{history.process_id}:refresh:{ident}",
+    }
+
+
+def _unavailable_then_expire(history, name, failure_code):
+    """Continue after the first refresh: an unknown outcome, then a second refresh."""
+    unavailable = _successful_managed(
+        history.owner_id, "Refreshing", 1, 2, {"event": "RefreshUnavailable", "requestId": 1}, "Authenticated", None, 2,
+    )
+    completion = {
+        "slotId": "slot-A1", "outcome": "failure", "failureCode": failure_code,
+        "requestTag": history.process_id + ":refresh:3", "ownerId": history.owner_id, "epochId": "epoch-1",
+    }
+    first = history.command(
+        4, name, **unavailable, managed_epoch_id="epoch-1", delivery=completion,
+        final_store=_store("Present", "A", 0), phase="SignedIn", account="A", version=0,
+    )
+    expire = _successful_managed(
+        history.owner_id, "Authenticated", None, 2, {"event": "TokenExpired"}, "Refreshing", 2, 3,
+        [_effect("RequestTokenRefresh", 2)],
+    )
+    history.command(
+        5, "Expire", **expire, managed_epoch_id="epoch-1", slot_issued=_refresh_slot(history, 5, 2),
+        final_store=_store("Present", "A", 0), phase="Refreshing", account="A", version=0, pending=2,
+    )
+    return first, completion
+
+
+def _single_process_trace(scenario_id, history, last, controller, server, *, store, phase):
+    """Assemble one launch; controller and server rows receive their sequence numbers here."""
+    process_id, run_id = history.process_id, "run-" + scenario_id.lower()
+    history.end()
+    completion = next(event for event in reversed(history.events) if event["kind"] == "completionProcessed")
+    probe, view = scenario_id + "-final-probe", scenario_id + "-final-view"
+    rows = [
+        {"kind": "launch", "launchOrdinal": 1}, *controller,
+        {"kind": "receiptObserved", "commandRef": last["commandRef"], "eventRef": {"processInstanceId": process_id, "localSequence": last["receipt"]["localSequence"]}},
+        {"kind": "completionProcessedObserved", "commandRef": last["commandRef"], "eventRef": {"processInstanceId": process_id, "localSequence": completion["localSequence"]}},
+        {"kind": "probeCaptured", "stepId": probe},
+        {"kind": "terminated", "launchOrdinal": 1},
+    ]
+    rows = [{"sequence": index, "processInstanceId": process_id, **row} for index, row in enumerate(rows, 1)]
+    observations = [
+        {"kind": "storageProbe", "stepId": probe, "processInstanceId": process_id, "commandRef": last["commandRef"], "controllerSequence": len(rows) - 1, "observation": store},
+        {"kind": "renderedView", "stepId": view, "processInstanceId": process_id, "revision": last["ack"]["revision"], "eventRef": {"processInstanceId": process_id, "localSequence": last["ack"]["localSequence"]}, "phase": phase, "account": "A"},
+    ]
+    trace = {
+        "version": 1, "runId": run_id, "scenarioId": scenario_id, "platform": "ios", "buildHash": "sha256:" + "a" * 64,
+        "processInstances": [{"processInstanceId": process_id, "launchOrdinal": 1}],
+        "controllerEvents": rows, "commandInventory": list(history.command_inventory), "events": list(history.events),
+        "artifactPaths": [f"{scenario_id}/p1/native.jsonl", f"{scenario_id}/p1/ui.jsonl"],
+    }
+    server = [{"runId": run_id, "sequence": index, **row} for index, row in enumerate(server, 1)]
+    return _with_process_end_acks(trace, observations), server, observations
+
+
+def make_app15_trace():
+    """A lost connection keeps A0; the next refresh stores A1 with request ID 2."""
+    process_id = "attempt-01/APP-15/p1"
+    history = _ProcessHistory(process_id, 1, "owner-1")
+    _app02_prefix(history)
+    _unavailable_then_expire(history, "Deliver(current,disconnected)", "disconnected")
+    success = _successful_managed(
+        history.owner_id, "Refreshing", 2, 3, {"event": "RefreshSucceeded", "requestId": 2}, "Authenticated", None, 3,
+    )
+    tags = [process_id + ":refresh:3", process_id + ":refresh:5"]
+    last = history.command(
+        6, "Deliver(current,success)", **success, managed_epoch_id="epoch-1",
+        delivery={"slotId": "slot-A2", "outcome": "success", "failureCode": None, "requestTag": tags[1], "ownerId": history.owner_id, "epochId": "epoch-1"},
+        store_mutation={"operation": "replace", "cause": "RefreshSuccess", "slotId": "slot-A2", "epochId": "epoch-1", "ownerId": history.owner_id, "before": _store("Present", "A", 0), "after": _store("Present", "A", 1)},
+        final_store=_store("Present", "A", 1), phase="SignedIn", account="A", version=1,
+    )
+    controller = [
+        {"kind": "requestHeld", "requestTag": tags[0]},
+        {"kind": "releaseRequested", "requestTag": tags[0]},
+        {"kind": "releaseAccepted", "requestTag": tags[0], "serverSequence": 2},
+        {"kind": "disconnected", "requestTag": tags[0], "serverSequence": 3},
+        {"kind": "requestHeld", "requestTag": tags[1]},
+        {"kind": "releaseRequested", "requestTag": tags[1]},
+        {"kind": "releaseAccepted", "requestTag": tags[1], "serverSequence": 5},
+        {"kind": "responseWritten", "requestTag": tags[1], "serverSequence": 6},
+    ]
+    server = [
+        {"kind": "requestHeld", "requestTag": tags[0], "requestId": "1"},
+        {"kind": "releaseAccepted", "requestTag": tags[0], "outcome": "disconnect"},
+        {"kind": "disconnected", "requestTag": tags[0], "outcome": "disconnect"},
+        {"kind": "requestHeld", "requestTag": tags[1], "requestId": "2"},
+        {"kind": "releaseAccepted", "requestTag": tags[1], "outcome": "success"},
+        {"kind": "responseWritten", "requestTag": tags[1], "outcome": "success"},
+    ]
+    return _single_process_trace("APP-15", history, last, controller, server, store=_store("Present", "A", 1), phase="SignedIn")
+
+
+def make_app16_trace():
+    """The first failure arrives again while the second refresh is running."""
+    process_id = "attempt-01/APP-16/p1"
+    history = _ProcessHistory(process_id, 1, "owner-1")
+    _app02_prefix(history)
+    first, completion = _unavailable_then_expire(history, "Deliver(current,serverError)", "server")
+    stale = _successful_managed(
+        history.owner_id, "Refreshing", 2, 3, {"event": "RefreshUnavailable", "requestId": 1}, "Refreshing", 2, 3,
+    )
+    last = history.command(
+        6, "Deliver(replay,serverError)", **stale, managed_epoch_id="epoch-1", completion=completion,
+        final_store=_store("Present", "A", 0), phase="Refreshing", account="A", version=0, pending=2, status="IgnoredStale",
+    )
+    tags = [process_id + ":refresh:3", process_id + ":refresh:5"]
+    controller = [
+        {"kind": "requestHeld", "requestTag": tags[0]},
+        {"kind": "releaseRequested", "requestTag": tags[0]},
+        {"kind": "releaseAccepted", "requestTag": tags[0], "serverSequence": 2},
+        {"kind": "responseWritten", "requestTag": tags[0], "serverSequence": 4},
+        {"kind": "requestHeld", "requestTag": tags[1]},
+        {"kind": "replayRequested", "slotId": "slot-A1", "actionId": 19, "commandRef": last["commandRef"], "sourceCommandRef": first["commandRef"]},
+    ]
+    server = [
+        {"kind": "requestHeld", "requestTag": tags[0], "requestId": "1"},
+        {"kind": "releaseAccepted", "requestTag": tags[0], "outcome": "http500"},
+        {"kind": "http500", "requestTag": tags[0]},
+        {"kind": "responseWritten", "requestTag": tags[0], "outcome": "http500"},
+        {"kind": "requestHeld", "requestTag": tags[1], "requestId": "2"},
+    ]
+    return _single_process_trace("APP-16", history, last, controller, server, store=_store("Present", "A", 0), phase="Refreshing")

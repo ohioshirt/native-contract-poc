@@ -37,6 +37,9 @@ GOAL_NAMES = {
     "queued": "queued-logout-during-pause",
     "retry": "fault-retry-cleanup",
     "restart": "restart-bootstrap-cleanup",
+    "unavailable": "current-unavailable-keeps-credential",
+    "retry_success": "retry-success-after-unavailable",
+    "late_unavailable": "duplicate-unavailable-during-retry",
 }
 MUTANT_TARGETS = {
     "unconditional-success-commit": ("I2", "I3", "I4"),
@@ -44,7 +47,14 @@ MUTANT_TARGETS = {
     "duplicate-deferred-clear": ("I4",),
     "unverified-publish": ("I6",),
     "failed-clear-ack": ("I8",),
+    "unavailable-clears-credential": ("I10",),
 }
+REFRESH_EVENTS = {
+    "success": "RefreshSucceeded",
+    "failure": "RefreshRejected",
+    "unavailable": "RefreshUnavailable",
+}
+DELETE_CAUSES = {"Bootstrap", "Logout", "CancelRefresh", "RetryCleanup"}
 
 
 @dataclass(frozen=True)
@@ -110,6 +120,7 @@ class State:
     restart_had_credential: bool = False
     last_write_authorized: bool = True
     last_write_cause: str = "none"
+    last_write_unauthorized_delete: bool = False
     last_write_slot: str | None = None
     last_delivery_stale: bool = False
     last_delivery_slot: str | None = None
@@ -287,6 +298,8 @@ def _state_violations(state):
         violations.extend(("I8", "I5"))
     if any(slot.commit_count > 1 for slot in state.slots):
         violations.append("I7")
+    if state.last_write_unauthorized_delete:
+        violations.append("I10")
     if state.last_delivery_stale and state.delivery_pre_projection is not None and _auth_projection(state) != state.delivery_pre_projection:
         violations.append("I7")
     if state.launch_ordinal > 1 and state.health == "Ready" and not state.bootstrap_verified:
@@ -356,6 +369,7 @@ def _environment_actions(state, mutant):
                 if command_counted <= BOUNDS["dequeuedCommands"]:
                     actions.append(f"release({slot.ident},success)")
                     actions.append(f"release({slot.ident},failure)")
+                    actions.append(f"release({slot.ident},unavailable)")
             elif slot.delivery_count == 1 and slot.outcome is not None and not slot.replayed:
                 actions.append(f"replay({slot.ident})")
     if state.paused_at:
@@ -401,6 +415,7 @@ def _close_fault(state, *, after_value=None):
         pending_view=("FaultLocked", None, None, None),
         pending_status="FaultLocked",
         pc="publishPending",
+        last_write_unauthorized_delete=False,
         last_write_cause="none",
         last_write_slot=None,
         last_write_authorized=True,
@@ -494,7 +509,7 @@ def _begin_command(state, command, mutant):
             and state.managed == "Refreshing"
             and state.pending == slot.request_id
         )
-        outcome_event = {"event": "RefreshSucceeded" if outcome == "success" else "RefreshFailed", "requestId": slot.request_id}
+        outcome_event = {"event": REFRESH_EVENTS[outcome], "requestId": slot.request_id}
         if foreign:
             status = "IgnoredForeign"
             next_state = state
@@ -506,6 +521,8 @@ def _begin_command(state, command, mutant):
             if outcome == "success":
                 pending_store = StoreIntent(_credential(slot.account, slot.seed_version + 1), "RefreshSuccess", slot.ident, True)
                 pending_view = ("SignedIn", slot.account, slot.seed_version + 1, None)
+            elif outcome == "unavailable" and mutant != "unavailable-clears-credential":
+                pending_view = ("SignedIn", slot.account, slot.seed_version, None)
             else:
                 pending_store = StoreIntent("Absent", "RefreshFailure", slot.ident, True)
                 pending_view = ("SignedOut", None, None, None)
@@ -597,6 +614,16 @@ def _publish_view(state, view, *, revision=None):
     )
 
 
+def _unauthorized_delete(state, intent):
+    """I10: a refresh deletes the credential only after the server rejected that slot."""
+    if intent.after != "Absent":
+        return False
+    if intent.cause == "RefreshFailure":
+        slot = _get_slot(state, intent.slot_id)
+        return not intent.authorized or slot is None or slot.outcome != "failure"
+    return not intent.authorized or intent.cause not in DELETE_CAUSES
+
+
 def _store_success(state):
     intent = state.pending_store
     if intent is None:
@@ -607,6 +634,7 @@ def _store_success(state):
         store_observation=intent.after,
         verified_store=intent.after,
         last_write_authorized=intent.authorized,
+        last_write_unauthorized_delete=_unauthorized_delete(state, intent),
         last_write_cause=intent.cause,
         last_write_slot=intent.slot_id,
     )
@@ -688,6 +716,7 @@ def _store_failure(state, outcome, mutant):
     state = replace(
         state,
         last_write_authorized=intent.authorized,
+        last_write_unauthorized_delete=_unauthorized_delete(state, intent),
         last_write_cause=intent.cause,
         last_write_slot=intent.slot_id,
     )
@@ -851,6 +880,16 @@ def apply_action(state, action, mutant=None):
             state = replace(state, coverage=state.coverage | {GOAL_NAMES["restart"]})
         if kind == "Login(B)" and status == "Completed" and "queued-pause-seen" in state.coverage and state.physical_store == "B0" and state.view_phase == "SignedIn":
             state = replace(state, coverage=state.coverage | {GOAL_NAMES["queued"]})
+        if kind == "Deliver" and status == "Completed" and state.physical_store == "A0" and state.view_phase == "SignedIn" and state.last_delivery_outcome == "unavailable":
+            state = replace(state, coverage=state.coverage | {GOAL_NAMES["unavailable"]})
+        if kind == "Deliver" and status == "Completed" and GOAL_NAMES["unavailable"] in state.coverage and state.physical_store == "A1" and state.view_phase == "SignedIn":
+            state = replace(state, coverage=state.coverage | {GOAL_NAMES["retry_success"]})
+        if (
+            kind == "Deliver" and state.last_delivery_stale and state.last_delivery_outcome == "unavailable"
+            and GOAL_NAMES["unavailable"] in state.coverage and state.managed == "Refreshing" and state.pending == 2
+            and state.physical_store == "A0" and state.view_phase == "Refreshing"
+        ):
+            state = replace(state, coverage=state.coverage | {GOAL_NAMES["late_unavailable"]})
         if kind == "Deliver" and state.last_delivery_stale:
             if state.logout_completed and not state.login_after_logout and state.last_delivery_outcome == "success":
                 state = replace(state, coverage=state.coverage | {GOAL_NAMES["app02"]})
@@ -874,6 +913,7 @@ def apply_action(state, action, mutant=None):
             view_version=None,
             view_pending=None,
             last_write_authorized=False,
+            last_write_unauthorized_delete=True,
             last_write_cause="DeferredLogoutClear",
             last_write_slot=old.ident if old else None,
             deferred_clear_pending=False,
@@ -1189,8 +1229,7 @@ def _search_cached(mutant=None, max_states=MAX_STATES):
 
 def explore(*, output: Path, mutant: str | None = None) -> dict:
     """Exhaust the explicit finite transition system and write its evidence report."""
-    allowed = {"unconditional-success-commit", "reentrant-consumer", "duplicate-deferred-clear", "unverified-publish", "failed-clear-ack"}
-    if mutant is not None and mutant not in allowed:
+    if mutant is not None and mutant not in MUTANT_TARGETS:
         raise ValueError(f"unknown model mutant {mutant!r}")
     search = _search(mutant)
     report = _base_report(
@@ -1217,7 +1256,7 @@ def explore(*, output: Path, mutant: str | None = None) -> dict:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--mutant", choices=("unconditional-success-commit", "reentrant-consumer", "duplicate-deferred-clear", "unverified-publish", "failed-clear-ack"))
+    parser.add_argument("--mutant", choices=tuple(MUTANT_TARGETS))
     args = parser.parse_args(argv)
     try:
         report = explore(output=Path(args.output), mutant=args.mutant)
