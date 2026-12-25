@@ -3,7 +3,7 @@
 基準は `7e9a5c5`（契約 v4）。契約 v5 の SHA-256 は
 `5297c6b04f871795a3e9ee3c201603ff029af44c5f280de71176da9dcbd9ba68`。
 
-**v5 では、サーバーが拒否したと確認できたときだけ資格情報を消します。** Linux で動く検証はすべて通りました。iOS シミュレータと Android エミュレータでの実行と、GitHub Actions 上の所要時間の測定はまだです。
+**v5 では、サーバーが拒否したと確認できたときだけ資格情報を消します。** Linux で動く検証は、後述の iOS のテスト1件を除いて通りました。Android エミュレータでも全ケースが通りました。iOS シミュレータでの全ケースの実行と、GitHub Actions 上の所要時間の測定はまだです。
 
 ## 契約
 
@@ -58,6 +58,7 @@ Swift と Kotlin は、互いのソースを見ない別々の担当が変更し
 |Android アプリのビルドと JVM テスト|成功、48件 PASS|
 |iOS アプリのテスト（Linux の代替環境）|60件中59件 PASS|
 |アプリ27ケース（Linux の代替環境）|両 OS とも27件 PASS、I10 違反なし|
+|アプリ27ケース（Android エミュレータ、API 35）|27件 PASS。負例 N1〜N4 の5件は SEMANTIC_FAIL（[実行記録](https://github.com/ohioshirt/native-contract-poc/actions/runs/51618490744/job/159549001089)）|
 
 iOS で落ちた1件は、少しずつ届き続ける応答を2秒で打ち切るテストです。実装は `timeoutIntervalForResource` で全体の期限を決めますが、Linux の Foundation では15秒待っても終わりませんでした。Apple の Foundation で通ることは未確認です。
 
@@ -107,7 +108,6 @@ RefreshUnavailable で資格情報を消す変異を、同期と非同期の両�
 次は確認していません。
 
 - iOS のビルド、SwiftUI の画面、Keychain、シミュレータでの全ケース
-- Android エミュレータでの全ケース
 - `swift-availability`（Xcode が必要）
 - GitHub Actions 上の v5 の所要時間
 
@@ -120,4 +120,4 @@ bash scripts/verify.sh "$PWD/reports/issue7"
 python3 -m unittest discover -s integration/tests -t .
 ```
 
-端末での受け入れは、Actions の `standalone-native-app-integration` をこのブランチで実行します。
+端末での受け入れは、Actions の `standalone-native-app-integration` で実行します。やり直すときは「Re-run all jobs」を使います。成果物の名前に実行回数が入るため、「Re-run failed jobs」では前の回の manifest が見つからず失敗します。
