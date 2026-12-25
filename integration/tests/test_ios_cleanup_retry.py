@@ -25,33 +25,49 @@ class IosCleanupRetryTests(unittest.TestCase):
 
         return runner, calls
 
-    def test_slow_terminate_and_probe_are_asked_again(self):
-        gone = (3, "", "domain=NSPOSIXErrorDomain, code=3: found nothing to terminate")
-        runner, calls = self._runner({"terminate": 1, "spawn": 1}, {"terminate": gone, "spawn": (0, IDLE, "")})
+    def test_terminate_without_a_reply_is_decided_by_the_absence_probe(self):
+        runner, calls = self._runner({"terminate": 9, "spawn": 1}, {"spawn": (0, IDLE, "")})
         events = []
-        controller._ios_terminate_app("OWNED-UUID", PROCESS, 1, events, command_runner=runner)
-        self.assertEqual(calls, ["terminate", "terminate", "spawn", "spawn"])
+        rows = controller._ios_terminate_app("OWNED-UUID", PROCESS, 1, events, command_runner=runner)
+        self.assertEqual(calls, ["terminate", "spawn", "spawn"])
         self.assertEqual([event["kind"] for event in events], ["forceStopped", "terminated"])
+        self.assertEqual((rows[0]["exitCode"], rows[0]["timedOut"]), (None, True))
 
-    def test_hanging_terminate_is_an_os_error_the_case_can_report(self):
-        runner, calls = self._runner({"terminate": 9}, {})
+    def test_terminate_without_a_reply_and_a_live_app_is_rejected(self):
+        alive = IDLE + "42\t0\tUIKitApplication:dev.nativecontract.demo.ios[abc]\n"
+        runner, _ = self._runner({"terminate": 9}, {"spawn": (0, alive, "")})
         events = []
-        with self.assertRaisesRegex(OSError, "timed out in 2 tries"):
+        with self.assertRaisesRegex(OSError, "still running"):
             controller._ios_terminate_app("OWNED-UUID", PROCESS, 1, events, command_runner=runner)
-        self.assertEqual(calls, ["terminate", "terminate"])
         self.assertEqual(events, [])
 
-    def test_slow_container_query_is_asked_again_for_the_trace_export(self):
+    def test_hanging_probe_is_an_os_error_the_case_can_report(self):
+        runner, calls = self._runner({"spawn": 9}, {"terminate": (0, "", "")})
+        events = []
+        with self.assertRaisesRegex(OSError, "simctl spawn timed out in 4 tries"):
+            controller._ios_terminate_app("OWNED-UUID", PROCESS, 1, events, command_runner=runner)
+        self.assertEqual(calls, ["terminate"] + ["spawn"] * 4)
+        self.assertEqual(events, [])
+
+    def _export(self, hangs, **known):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "Documents/native-harness" / PROCESS / "native-events.jsonl"
             source.parent.mkdir(parents=True)
             source.write_text(json.dumps({"processInstanceId": PROCESS, "localSequence": 1}) + "\n")
-            runner, calls = self._runner({"get_app_container": 1}, {"get_app_container": (0, temporary + "\n", "")})
+            runner, calls = self._runner({"get_app_container": hangs}, {"get_app_container": (0, temporary + "\n", "")})
+            if known:
+                known = {"ios_container": Path(temporary)}
             events, _, _ = controller._copy_ios_process_artifacts(
-                "OWNED-UUID", PROCESS, 1, "APP-13", Path(temporary) / "case", command_runner=runner
+                "OWNED-UUID", PROCESS, 1, "APP-13", Path(temporary) / "case", command_runner=runner, **known
             )
         self.assertEqual(len(events), 1)
-        self.assertEqual(calls, ["get_app_container"] * 2)
+        return calls
+
+    def test_slow_container_query_is_asked_again_for_the_trace_export(self):
+        self.assertEqual(self._export(3), ["get_app_container"] * 4)
+
+    def test_trace_export_reuses_the_container_found_during_the_test(self):
+        self.assertEqual(self._export(9, ios_container=True), [])
 
 
 if __name__ == "__main__":
