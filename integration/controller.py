@@ -6,6 +6,7 @@ import json
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import plistlib
 import queue
 import re
 import shutil
@@ -18,6 +19,7 @@ import time
 from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from xml.parsers.expat import ExpatError
 
 from integration import progress
 from integration.check import _resolve_scenario_variant, check_control_trace, check_trace, control_inventory_errors
@@ -1025,7 +1027,31 @@ def _simctl(argv, *, command_runner, timeout_seconds=15):
     raise OSError(f"simctl {argv[2]} timed out in 4 tries: {timed_out}") from timed_out
 
 
+def find_ios_app_container(device, *, devices_root=None):
+    """Find the app's data container on disk, or None unless exactly one names the bundle.
+
+    simctl get_app_container returns this same directory, but it has hung for more than
+    30 seconds on hosted runners.
+    """
+    root = Path(devices_root) if devices_root else Path.home() / "Library/Developer/CoreSimulator/Devices"
+    found = []
+    pattern = "data/Containers/Data/Application/*/.com.apple.mobile_container_manager.metadata.plist"
+    for metadata in (root / device).glob(pattern):
+        try:
+            identifier = plistlib.loads(metadata.read_bytes()).get("MCMMetadataIdentifier")
+        except (OSError, ValueError, AttributeError, plistlib.InvalidFileException, ExpatError):
+            continue
+        if identifier == "dev.nativecontract.demo.ios":
+            found.append(metadata.parent)
+    return found[0] if len(found) == 1 else None
+
+
 def query_ios_app_container(device, *, command_runner=subprocess.run, timeout_seconds=15):
+    container = find_ios_app_container(device)
+    # The job log shows whether the disk lookup still works on this Xcode.
+    progress.event("ios-container-lookup", source="simctl" if container is None else "disk")
+    if container is not None:
+        return container
     container = command_runner(
         ["xcrun", "simctl", "get_app_container", device, "dev.nativecontract.demo.ios", "data"],
         capture_output=True,
@@ -2650,6 +2676,7 @@ def _copy_ios_process_artifacts(device, process_id, ordinal, scenario_id, case_r
                                 ios_container=None):
     attempt_id = process_id.split("/", 1)[0]
     relative = f"Documents/native-harness/{attempt_id}/{scenario_id}/p{ordinal}/native-events.jsonl"
+    ios_container = ios_container or find_ios_app_container(device)
     if ios_container is None:
         container = _simctl(
             ["xcrun", "simctl", "get_app_container", device, "dev.nativecontract.demo.ios", "data"],

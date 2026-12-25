@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from integration import controller
 
@@ -75,6 +77,26 @@ class IosCleanupRetryTests(unittest.TestCase):
             self.assertEqual(controller.xctest_failures(temporary), [])
             (Path(temporary) / "stdout.log").write_text(f"Test Case started\n{failure}\n** TEST FAILED **\n")
             self.assertEqual(controller.xctest_failures(temporary), [failure])
+
+    def test_container_is_found_on_disk_without_simctl(self):
+        def install(home, name, identifier):
+            container = Path(home, "Library/Developer/CoreSimulator/Devices/OWNED-UUID/data/Containers/Data/Application", name)
+            container.mkdir(parents=True)
+            raw = plistlib.dumps({"MCMMetadataIdentifier": identifier}, fmt=plistlib.FMT_BINARY) if identifier else b"torn"
+            (container / ".com.apple.mobile_container_manager.metadata.plist").write_bytes(raw)
+            return container
+
+        runner, calls = self._runner({}, {"get_app_container": (0, "/from-simctl\n", "")})
+        with tempfile.TemporaryDirectory() as home, patch.object(controller.Path, "home", return_value=Path(home)):
+            install(home, "other", "com.example.other")
+            install(home, "torn", None)
+            self.assertEqual(controller.query_ios_app_container("OWNED-UUID", command_runner=runner), Path("/from-simctl"))
+            ours = install(home, "ours", "dev.nativecontract.demo.ios")
+            self.assertEqual(controller.query_ios_app_container("OWNED-UUID", command_runner=runner), ours)
+            self.assertEqual(calls, ["get_app_container"])
+            # Two candidates are ambiguous, so simctl decides.
+            install(home, "stale", "dev.nativecontract.demo.ios")
+            self.assertEqual(controller.query_ios_app_container("OWNED-UUID", command_runner=runner), Path("/from-simctl"))
 
 
 if __name__ == "__main__":
