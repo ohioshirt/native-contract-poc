@@ -567,11 +567,17 @@ class SessionCoordinator(
             slot.epoch === epoch &&
             preSnapshot.state == AsyncState.Refreshing &&
             preSnapshot.pendingRequestId == slot.request.requestId
-        val event = if (outcome.isSuccess) ManagedEvent.RefreshSucceeded(slot.request) else ManagedEvent.RefreshFailed(slot.request)
+        // Only a confirmed rejection may delete the credential; every other failure leaves the outcome unknown.
+        val rejected = outcome.failureCode == "rejected"
+        val (event, eventName) = when {
+            outcome.isSuccess -> ManagedEvent.RefreshSucceeded(slot.request) to "RefreshSucceeded"
+            rejected -> ManagedEvent.RefreshRejected(slot.request) to "RefreshRejected"
+            else -> ManagedEvent.RefreshUnavailable(slot.request) to "RefreshUnavailable"
+        }
         val result = managed.handle(event)
         recordManagedReduction(
             reference,
-            if (outcome.isSuccess) "RefreshSucceeded" else "RefreshFailed",
+            eventName,
             slot.request.requestId,
             preSnapshot,
             result,
@@ -617,12 +623,24 @@ class SessionCoordinator(
             }
         }
 
-        val acceptedFailure = !outcome.isSuccess &&
+        val acceptedUnavailable = !outcome.isSuccess && !rejected &&
+            result.rejection == null &&
+            result.snapshot.state == AsyncState.Authenticated &&
+            result.snapshot.pendingRequestId == null &&
+            result.effects.isEmpty()
+        if (eligible && acceptedUnavailable) {
+            activeSlot = null
+            currentPendingRequestId = null
+            currentPhase = SessionPhase.SIGNED_IN
+            return CommandExecution(finalize(reference, CommandStatus.COMPLETED), completion)
+        }
+
+        val acceptedRejection = rejected &&
             result.rejection == null &&
             result.snapshot.state == AsyncState.Unauthenticated &&
             result.snapshot.pendingRequestId == null &&
             result.effects.any { it is ManagedEffect.ClearCredentials }
-        if (eligible && acceptedFailure) {
+        if (eligible && acceptedRejection) {
             activeSlot = null
             currentPendingRequestId = null
             try {

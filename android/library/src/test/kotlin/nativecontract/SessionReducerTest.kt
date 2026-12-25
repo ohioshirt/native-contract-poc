@@ -14,14 +14,15 @@ class SessionReducerTest {
             SessionState.Unauthenticated to listOf(
                 Transition(SessionState.Authenticated), Transition(SessionState.Unauthenticated),
                 Transition(SessionState.Unauthenticated), Transition(SessionState.Unauthenticated),
-                Transition(SessionState.Unauthenticated)),
+                Transition(SessionState.Unauthenticated), Transition(SessionState.Unauthenticated)),
             SessionState.Authenticated to listOf(
                 Transition(SessionState.Authenticated, listOf(Effect.ClearCredentials)), Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials)),
                 Transition(SessionState.Refreshing, listOf(Effect.RequestTokenRefresh)), Transition(SessionState.Authenticated),
-                Transition(SessionState.Authenticated)),
+                Transition(SessionState.Authenticated), Transition(SessionState.Authenticated)),
             SessionState.Refreshing to listOf(
                 Transition(SessionState.Refreshing), Transition(SessionState.Refreshing), Transition(SessionState.Refreshing),
-                Transition(SessionState.Authenticated), Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials)))
+                Transition(SessionState.Authenticated), Transition(SessionState.Unauthenticated, listOf(Effect.ClearCredentials)),
+                Transition(SessionState.Authenticated))
         )
         for ((state, transitions) in expected) {
             for ((index, event) in SessionEvent.entries.withIndex()) {
@@ -41,8 +42,17 @@ class SessionReducerTest {
     }
 
     @Test fun runnerEmitsExactWireShapeAndResetsPerScenario() {
-        val output = runDocument("""{"scenarios":[{"scenario":"a","events":["LoginSucceeded","TokenExpired","RefreshFailed"]},{"scenario":"empty","events":[]},{"scenario":"b","events":["Logout"]}]}""")
-        assertEquals("""{"traces":[{"scenario":"a","steps":[{"event":"LoginSucceeded","state":"Authenticated","effects":[]},{"event":"TokenExpired","state":"Refreshing","effects":["RequestTokenRefresh"]},{"event":"RefreshFailed","state":"Unauthenticated","effects":["ClearCredentials"]}]},{"scenario":"empty","steps":[]},{"scenario":"b","steps":[{"event":"Logout","state":"Unauthenticated","effects":[]}]}]}""", output)
+        val output = runDocument("""{"scenarios":[{"scenario":"a","events":["LoginSucceeded","TokenExpired","RefreshRejected"]},{"scenario":"empty","events":[]},{"scenario":"b","events":["Logout"]}]}""")
+        assertEquals("""{"traces":[{"scenario":"a","steps":[{"event":"LoginSucceeded","state":"Authenticated","effects":[]},{"event":"TokenExpired","state":"Refreshing","effects":["RequestTokenRefresh"]},{"event":"RefreshRejected","state":"Unauthenticated","effects":["ClearCredentials"]}]},{"scenario":"empty","steps":[]},{"scenario":"b","steps":[{"event":"Logout","state":"Unauthenticated","effects":[]}]}]}""", output)
+    }
+
+    @Test fun runnerKeepsTheSessionAfterUnavailableAndAcceptsExactlyTheContractEvents() {
+        val output = runDocument("""{"scenarios":[{"scenario":"a","events":["LoginSucceeded","TokenExpired","RefreshUnavailable","TokenExpired"]}]}""")
+        assertEquals("""{"traces":[{"scenario":"a","steps":[{"event":"LoginSucceeded","state":"Authenticated","effects":[]},{"event":"TokenExpired","state":"Refreshing","effects":["RequestTokenRefresh"]},{"event":"RefreshUnavailable","state":"Authenticated","effects":[]},{"event":"TokenExpired","state":"Refreshing","effects":["RequestTokenRefresh"]}]}]}""", output)
+        assertEquals(
+            listOf("LoginSucceeded", "Logout", "TokenExpired", "RefreshSucceeded", "RefreshRejected", "RefreshUnavailable"),
+            SessionEvent.entries.map { it.name },
+        )
     }
 
     @Test fun runnerAcceptsAnEmptyScenarioId() {

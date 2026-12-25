@@ -227,7 +227,7 @@ enum ManagedHistoryProcessor {
                 switch event.event {
                 case "LoginSucceeded", "Logout", "TokenExpired":
                     guard event.tokenRef == nil else { throw RunnerError("simple event cannot consume a token") }
-                case "RefreshSucceeded", "RefreshFailed":
+                case "RefreshSucceeded", "RefreshRejected", "RefreshUnavailable":
                     guard let reference = event.tokenRef, reference.effectIndex >= 0,
                           operations[reference.operationId]?.kind == "handle" else {
                         throw RunnerError("invalid token producer reference")
@@ -282,7 +282,8 @@ enum ManagedHistoryProcessor {
                                 case "Logout": event = .logout
                                 case "TokenExpired": event = .tokenExpired
                                 case "RefreshSucceeded": event = .refreshSucceeded(token!.request)
-                                case "RefreshFailed": event = .refreshFailed(token!.request)
+                                case "RefreshRejected": event = .refreshRejected(token!.request)
+                                case "RefreshUnavailable": event = .refreshUnavailable(token!.request)
                                 default: throw RunnerError("unknown event")
                                 }
                             } else {

@@ -4,8 +4,10 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.ProtocolException
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -19,10 +21,12 @@ import nativecontract.demo.coordinator.RefreshSlot
  * Foreground refresh over [HttpURLConnection] on a dedicated HTTP executor. The
  * callback only parses and hands the completion to the coordinator; it never
  * touches storage or UI. Cancellation is best-effort physical disconnection.
+ * [timeoutMillis] bounds the whole request, not one connect or read.
  */
 class UrlConnectionRefreshTransport(
     baseUrl: String,
     private val runId: String,
+    private val timeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
     private val onCompletionCaptured: ((Completion) -> Unit)? = null,
     private val executor: ExecutorService = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "native-contract-http-${THREADS.incrementAndGet()}").apply { isDaemon = true }
@@ -32,6 +36,10 @@ class UrlConnectionRefreshTransport(
         RefreshWire.endpoint(baseUrl)
     } catch (_: RefreshWire.InvalidRequestException) {
         null
+    }
+
+    init {
+        require(timeoutMillis > 0) { "timeoutMillis must be positive" }
     }
 
     override fun start(slot: RefreshSlot, credential: Credential, completion: (Completion) -> Unit): TransportHandle {
@@ -44,8 +52,16 @@ class UrlConnectionRefreshTransport(
             return handle
         }
         executor.execute {
-            val outcome = perform(handle, endpoint, body, slot)
+            // The socket timeouts restart with every read, so a second thread waits for the bound.
+            val request = executor.submit(Callable { perform(handle, endpoint, body, slot) })
+            val outcome = try {
+                request.get(timeoutMillis.toLong(), TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                RefreshOutcome.Failure("timeout")
+            }
             deliver(handle, Completion(slot, outcome), completion)
+            // Last, because a disconnect may wait for a blocked read. It ends a request that timed out.
+            handle.cancel()
         }
         return handle
     }
@@ -66,8 +82,8 @@ class UrlConnectionRefreshTransport(
             if (!handle.attach(connection)) return RefreshOutcome.Failure("disconnected")
             connection.instanceFollowRedirects = false
             connection.useCaches = false
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 75_000
+            connection.connectTimeout = timeoutMillis
+            connection.readTimeout = timeoutMillis
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
@@ -77,14 +93,23 @@ class UrlConnectionRefreshTransport(
             // A cancel that raced the connect could not disconnect a socket that did not exist yet.
             if (handle.isCancelled) return RefreshOutcome.Failure("disconnected")
             connection.outputStream.use { it.write(body) }
-            val status = connection.responseCode
-            val stream = if (status >= 400) connection.errorStream else connection.inputStream
-            val response = stream?.use { readBounded(it) } ?: ByteArray(0)
-            if (response.size > RefreshWire.MAXIMUM_BODY_BYTES) {
-                RefreshOutcome.Failure("malformed")
-            } else {
-                RefreshWire.parseResponse(response, status, runId, slot)
+            val status = try {
+                connection.responseCode
+            } catch (_: ProtocolException) {
+                -1
             }
+            // No valid status line: -1 on the JDK, ProtocolException on Android.
+            if (status < 0) return RefreshOutcome.Failure("malformed")
+            // The body cannot change the outcome of a 5xx, so it is not read.
+            if (status in 500..599) return RefreshOutcome.Failure("server")
+            val stream = (if (status >= 400) connection.errorStream else connection.inputStream)
+                ?: return RefreshOutcome.Failure("malformed")
+            val response = stream.use { readBounded(it) }
+            // The JDK reports a body that ends before its Content-Length as a normal end.
+            if (response.size <= RefreshWire.MAXIMUM_BODY_BYTES && response.size < connection.contentLengthLong) {
+                return RefreshOutcome.Failure("disconnected")
+            }
+            RefreshWire.parseResponse(response, status, runId, slot)
         } catch (_: SocketTimeoutException) {
             RefreshOutcome.Failure("timeout")
         } catch (_: IOException) {
@@ -140,7 +165,8 @@ class UrlConnectionRefreshTransport(
         }
     }
 
-    private companion object {
-        val THREADS = AtomicInteger()
+    companion object {
+        const val DEFAULT_TIMEOUT_MILLIS = 75_000
+        private val THREADS = AtomicInteger()
     }
 }

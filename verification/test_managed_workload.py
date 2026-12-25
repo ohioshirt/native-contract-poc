@@ -24,7 +24,8 @@ class ManagedWorkloadTests(unittest.TestCase):
     def test_logout_response_phases_retain_original_calls_and_add_real_auth_callers(self):
         workload = json.loads((ROOT/'verification/managed-workload.json').read_text())
         validate_workload(workload)
-        for name, response in [('logout-vs-success', 'RefreshSucceeded'), ('logout-vs-failure', 'RefreshFailed')]:
+        for name, response in [('logout-vs-success', 'RefreshSucceeded'), ('logout-vs-failure', 'RefreshRejected'),
+                               ('logout-vs-unavailable', 'RefreshUnavailable')]:
             with self.subTest(scenario=name):
                 scenario = next(s for s in workload['scenarios'] if s['id'] == name)
                 self.assertEqual(len(scenario['operations']), 16)

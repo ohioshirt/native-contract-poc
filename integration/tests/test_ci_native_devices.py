@@ -34,12 +34,16 @@ class FakeNativeTools:
         self.spawned = []
         self.timeouts = []
         self.inventory_hangs = 0
+        self.runtime_hangs = 0
 
     def run(self, argv, **kwargs):
         self.argv.append(list(argv))
         self.timeouts.append((list(argv), kwargs.get("timeout")))
         if argv[:4] == ["xcrun", "simctl", "list", "devices"] and self.inventory_hangs:
             self.inventory_hangs -= 1
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        if argv[:4] == ["xcrun", "simctl", "list", "runtimes"] and self.runtime_hangs:
+            self.runtime_hangs -= 1
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
         stdout = ""
         if argv[:2] == ["xcodebuild", "-version"]:
@@ -331,6 +335,26 @@ class CiNativeDeviceCliTests(unittest.TestCase):
         self.assertEqual([row["timedOut"] for row in inventory], [True, True, False])
         timeouts = [timeout for argv, timeout in tools.timeouts if argv[:4] == ["xcrun", "simctl", "list", "devices"]]
         self.assertEqual(timeouts, [60, 60, 60])
+
+    def test_ios_runtime_inventory_retries_and_simulator_changes_get_one_long_try(self):
+        tools = FakeNativeTools()
+        tools.runtime_hangs = 2
+        with tempfile.TemporaryDirectory(prefix="ci-ios-runtimes-") as directory:
+            self.assertEqual(self._ios_manager(tools, directory).prepare()["classification"], "READY")
+            self._ios_manager(tools, directory).cleanup()
+
+        limits = {}
+        for argv, timeout in tools.timeouts:
+            limits.setdefault(argv[2], []).append(timeout) if argv[0] == "xcrun" else None
+        self.assertEqual(limits["list"][:3], [60, 60, 60])
+        self.assertEqual([limits[name] for name in ("create", "boot", "shutdown", "delete")], [[180]] * 4)
+
+    def test_a_timed_out_command_is_named(self):
+        tools = FakeNativeTools()
+        tools.runtime_hangs = 5
+        with tempfile.TemporaryDirectory(prefix="ci-ios-runtimes-") as directory:
+            with self.assertRaisesRegex(DeviceBootstrapError, "timed out after 60s: xcrun simctl list runtimes"):
+                self._ios_manager(tools, directory).prepare()
 
     def test_ios_device_inventory_gives_up_after_bounded_retries(self):
         tools = FakeNativeTools()

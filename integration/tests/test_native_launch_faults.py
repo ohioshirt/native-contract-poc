@@ -27,6 +27,7 @@ class _FakeRun:
 class _FakeBridge:
     known_server_sequences = set()
     end_seen = set()
+    ios_container_by_process = {}
 
     def __init__(self, **kwargs):
         pass

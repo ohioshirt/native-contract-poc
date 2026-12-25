@@ -935,7 +935,9 @@ class NativeStatusStreamTests(unittest.TestCase):
 
         fake_run = FakeRun()
         controller_events = []
-        with patch("integration.controller.read_live_native_events", return_value=events):
+        with patch("integration.controller.read_live_native_events", return_value=events), patch(
+            "integration.controller.query_ios_app_container", return_value=ROOT
+        ):
             bridge = controller.NativeProgressBridge(
                 platform="ios",
                 run=fake_run,
@@ -1406,6 +1408,78 @@ class AndroidScenarioArgumentTests(unittest.TestCase):
         self.assertEqual(environment["TEST_RUNNER_NATIVE_CONTRACT_CANCEL_MODE"], "disabled")
         self.assertFalse(any(key.startswith("NATIVE_CONTRACT_") for key in environment))
         self.assertNotIn("CONTROL_KEY", "".join(environment))
+
+
+class RefreshTimeoutTests(unittest.TestCase):
+    """The client-side timeout scenario: both runners get one bound, and the server stays silent."""
+
+    PROCESS = "attempt-13/APP-13/p1"
+
+    class Run:
+        def __init__(self, events):
+            self.recorded = events
+
+        def events(self, timeout=None):
+            return self.recorded, []
+
+        def release(self, *_, **__):
+            raise AssertionError("a client-side timeout must not release the held response")
+
+    def held(self, sequence=1, command=3):
+        return {"sequence": sequence, "kind": "requestHeld", "requestTag": f"{self.PROCESS}:refresh:{command}", "requestId": "1"}
+
+    def bridge(self, events, controller_events):
+        return controller.NativeProgressBridge(
+            platform="android", run=self.Run(events), device="emulator-5580", attempt_id="attempt-13",
+            scenario={"id": "APP-13"}, variant={"id": "timeout-current", "outcome": "timeout"},
+            controller_events=controller_events, observations=[],
+            process_artifact_directory=ROOT / "reports/standalone/native-timeout-test",
+        )
+
+    def status(self):
+        return {
+            "scenarioId": "APP-13", "processInstanceId": self.PROCESS, "checkpointName": "release.4",
+            "phase": "releaseRequested", "command": "Deliver(current,timeout)",
+        }
+
+    def test_timeout_delivery_confirms_the_held_request_without_a_release(self):
+        controller_events = []
+        self.bridge([self.held()], controller_events)(self.status())
+        self.assertEqual([event["kind"] for event in controller_events], ["requestHeld"])
+
+    def test_timeout_delivery_rejects_two_unanswered_requests(self):
+        with self.assertRaisesRegex(ValueError, "exactly one held request"):
+            self.bridge([self.held(), self.held(2, 5)], [])(self.status())
+
+    def test_timeout_delivery_needs_a_held_request(self):
+        with self.assertRaisesRegex(TimeoutError, "did not hold"):
+            controller.confirm_withheld_delivery(
+                self.Run([]), process_instance_id=self.PROCESS, controller_events=[],
+                known_server_sequences=set(), timeout_seconds=0.1,
+            )
+
+    def test_both_runners_receive_the_same_timeout(self):
+        common = dict(
+            scenario_id="APP-13", run_id="run-opaque", process_instance_id=self.PROCESS, launch_ordinal=1,
+            base_url="http://127.0.0.1:43217", scenario_phase="single", cancel_mode="disabled",
+            scenario_inventory_sha256="a" * 64, control_inventory_sha256="b" * 64, variant_id="timeout-current",
+        )
+        ios_paths = dict(
+            scenario_inventory_path=ROOT / "integration/scenarios.json",
+            control_inventory_path=ROOT / "integration/control-scenarios.json",
+        )
+        argv = controller._android_instrumentation_argv(serial="emulator-owned", refresh_timeout_millis=5000, **common)
+        self.assertEqual(argv[argv.index("refreshTimeoutMillis") - 1:][:3], ["-e", "refreshTimeoutMillis", "5000"])
+        environment = controller._ios_launch_environment(refresh_timeout_millis=5000, **common, **ios_paths)
+        self.assertEqual(environment["TEST_RUNNER_NATIVE_CONTRACT_REFRESH_TIMEOUT_MILLIS"], "5000")
+
+        self.assertNotIn("refreshTimeoutMillis", controller._android_instrumentation_argv(serial="emulator-owned", **common))
+        self.assertNotIn(
+            "TEST_RUNNER_NATIVE_CONTRACT_REFRESH_TIMEOUT_MILLIS", controller._ios_launch_environment(**common, **ios_paths)
+        )
+        for invalid in (0, 60_001, True, "5000"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                controller._android_instrumentation_argv(serial="emulator-owned", refresh_timeout_millis=invalid, **common)
 
 
 class VariantCaseNamespaceTests(unittest.TestCase):

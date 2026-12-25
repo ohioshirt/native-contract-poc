@@ -41,8 +41,8 @@ INTEGRATION_TRACE_VARIANTS = {
     'APP-10-RECOVER-OLD': [None],
     'APP-11': ['store-pause', 'publish-pause'],
     'APP-12-SAVED': [None], 'APP-12-LOGGED-OUT': [None],
-    'APP-13': ['http500-current', 'malformed-current', 'disconnect-current', 'wrong-correlation-current', 'wrong-correlation-after-login-b'],
-    'APP-14': [None],
+    'APP-13': ['http500-current', 'malformed-current', 'disconnect-current', 'wrong-correlation-current', 'timeout-current', 'rejected-current', 'wrong-correlation-after-login-b'],
+    'APP-14': [None], 'APP-15': [None], 'APP-16': [None],
 }
 INTEGRATION_CONTROL_TRACE_VARIANTS = {
     'CTRL-N1-LOGOUT': [None], 'CTRL-N1-NEW-LOGIN': [None], 'CTRL-N2-LATE-CLEAR': [None],
@@ -66,6 +66,9 @@ MODEL_REQUIRED_WITNESSES = [
     'fault-retry-cleanup',
     'restart-bootstrap-cleanup',
     'foreign-same-id',
+    'current-unavailable-keeps-credential',
+    'retry-success-after-unavailable',
+    'duplicate-unavailable-during-retry',
 ]
 MODEL_MUTANT_WITNESSES = {
     'unconditional-success-commit': ['I2', 'I3', 'I4'],
@@ -73,6 +76,7 @@ MODEL_MUTANT_WITNESSES = {
     'duplicate-deferred-clear': ['I4'],
     'unverified-publish': ['I6'],
     'failed-clear-ack': ['I8'],
+    'unavailable-clears-credential': ['I10'],
 }
 MODEL_BOUNDS = {
     'dequeuedCommands': 6,
@@ -555,7 +559,7 @@ def model_mutant_report(path, mutant, expected_invariants):
     if missing_coverage and not report['limitReached']:
         raise ProtocolError('model mutant coverage gaps require a disclosed search cutoff')
     unexpected=string_array(report['unexpectedMutantViolations'],'unexpectedMutantViolations') if report['unexpectedMutantViolations'] else []
-    if any(invariant not in {f'I{i}' for i in range(1,10)} or invariant in expected_invariants for invariant in unexpected):
+    if any(invariant not in {f'I{i}' for i in range(1,11)} or invariant in expected_invariants for invariant in unexpected):
         raise ProtocolError('model mutant unexpected invariant summary is malformed')
     if not isinstance(report['unexpectedMutantWitnesses'],dict) or set(report['unexpectedMutantWitnesses'])!=set(unexpected):
         raise ProtocolError('model mutant unexpected witnesses do not match the disclosed violation families')
@@ -742,7 +746,7 @@ def integration_report(path, stage):
         semantic=report['classification']=='SEMANTIC_FAIL'
         if semantic:
             if (violation['scenarioId'] not in required or not isinstance(violation['invariant'],str)
-                    or violation['invariant'] not in {f'I{i}' for i in range(1,10)}):
+                    or violation['invariant'] not in {f'I{i}' for i in range(1,11)}):
                 raise ProtocolError('semantic violation lacks a frozen scenario/invariant')
             if not reference(violation['commandRef'],True) or not reference(violation['eventRef'],False):
                 raise ProtocolError('semantic violation lacks positive command/event provenance')
@@ -773,7 +777,7 @@ def integration_report(path, stage):
             if control['classification'] not in {'DETECTED','NOT_DETECTED'}:
                 raise ProtocolError('integration control result classification is invalid')
             observed=string_array(control['observedWitnesses'],'control observedWitnesses')
-            if any(invariant not in {f'I{i}' for i in range(1,10)} for invariant in observed):
+            if any(invariant not in {f'I{i}' for i in range(1,11)} for invariant in observed):
                 raise ProtocolError('integration control result has an unknown invariant witness')
             required=expected_witnesses[control_id]
             if control['classification']=='DETECTED' and not set(required)<=set(observed):

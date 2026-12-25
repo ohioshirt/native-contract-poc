@@ -157,7 +157,9 @@ class NativeCommandAliasTests(unittest.TestCase):
                 observations=[],
                 process_artifact_directory=Path(temporary),
             )
-            with patch("integration.controller.read_live_native_events", return_value=trace["events"]):
+            with patch("integration.controller.read_live_native_events", return_value=trace["events"]), patch(
+                "integration.controller.query_ios_app_container", return_value=ROOT
+            ):
                 bridge._record_replay_status({
                     "processInstanceId": process_id,
                     "replayActionId": "19",

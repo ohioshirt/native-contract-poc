@@ -28,7 +28,7 @@ before = "guard state == .refreshing, pendingRequestId == requestId else {"
 condition = {
     "smaller": "requestId < pending",
     "mismatch": "requestId != pending",
-    "failure": "requestId < pending, case .refreshFailed = event",
+    "failure": "requestId < pending, case .refreshRejected = event",
 }[sys.argv[2]]
 if source.count(before) != 1:
     raise RuntimeError("expected one response guard")

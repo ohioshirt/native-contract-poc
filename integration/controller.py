@@ -6,6 +6,7 @@ import json
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import plistlib
 import queue
 import re
 import shutil
@@ -18,6 +19,7 @@ import time
 from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from xml.parsers.expat import ExpatError
 
 from integration import progress
 from integration.check import _resolve_scenario_variant, check_control_trace, check_trace, control_inventory_errors
@@ -899,6 +901,11 @@ def _release_outcome(command, variant):
     raise ValueError("frozen Deliver command has no supported server outcome")
 
 
+# The app records the slot before it sends the request, and a loaded hosted runner can take
+# more than 10 seconds to deliver it. This stays below the 45 seconds the UI test waits.
+_DELIVERY_RELEASE_SECONDS = 30
+
+
 def release_pending_delivery(
     run,
     *,
@@ -966,6 +973,30 @@ def release_pending_delivery(
     raise TimeoutError("released response did not reach a terminal transport event")
 
 
+def confirm_withheld_delivery(
+    run, *, process_instance_id, controller_events, known_server_sequences, timeout_seconds=10,
+):
+    """Confirm a held request for a client-side timeout, and release nothing."""
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        server_events = append_server_controller_events(
+            run, known_server_sequences, controller_events,
+            timeout_seconds=max(0.05, deadline - time.monotonic()),
+        )
+        released = {event.get("requestTag") for event in server_events if event.get("kind") == "releaseAccepted"}
+        held = [
+            event["requestTag"] for event in server_events
+            if event.get("kind") == "requestHeld" and event.get("requestTag") not in released
+            and str(event.get("requestTag")).startswith(process_instance_id + ":refresh:")
+        ]
+        if len(held) == 1:
+            return held[0]
+        if len(held) > 1:
+            raise ValueError("a client-side timeout requires exactly one held request")
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    raise TimeoutError("the server did not hold a request for the client-side timeout")
+
+
 def _native_events_from_bytes(raw_bytes, *, process_instance_id):
     if not isinstance(raw_bytes, bytes) or not raw_bytes:
         raise ValueError("native audit file is missing or empty")
@@ -987,8 +1018,59 @@ def _native_events_from_bytes(raw_bytes, *, process_instance_id):
     return events
 
 
+def _simctl(argv, *, command_runner, timeout_seconds=15):
+    """Run a repeatable simctl command after a test, for up to 4 tries.
+
+    On hosted runners simctl has hung for more than 30 seconds right after xcodebuild ends.
+    The last timeout becomes an OSError, so only the current case fails, not the whole stage.
+    """
+    for _ in range(4):
+        try:
+            return command_runner(argv, capture_output=True, text=True, timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            timed_out = exc
+    raise OSError(f"simctl {argv[2]} timed out in 4 tries: {timed_out}") from timed_out
+
+
+def find_ios_app_container(device, *, devices_root=None):
+    """Find the app's data container on disk, or None unless exactly one names the bundle.
+
+    simctl get_app_container returns this same directory, but it has hung for more than
+    30 seconds on hosted runners.
+    """
+    root = Path(devices_root) if devices_root else Path.home() / "Library/Developer/CoreSimulator/Devices"
+    found = []
+    pattern = "data/Containers/Data/Application/*/.com.apple.mobile_container_manager.metadata.plist"
+    for metadata in (root / device).glob(pattern):
+        try:
+            identifier = plistlib.loads(metadata.read_bytes()).get("MCMMetadataIdentifier")
+        except (OSError, ValueError, AttributeError, plistlib.InvalidFileException, ExpatError):
+            continue
+        if identifier == "dev.nativecontract.demo.ios":
+            found.append(metadata.parent)
+    return found[0] if len(found) == 1 else None
+
+
+def query_ios_app_container(device, *, command_runner=subprocess.run, timeout_seconds=15):
+    container = find_ios_app_container(device)
+    # The job log shows whether the disk lookup still works on this Xcode.
+    progress.event("ios-container-lookup", source="simctl" if container is None else "disk")
+    if container is not None:
+        return container
+    container = command_runner(
+        ["xcrun", "simctl", "get_app_container", device, "dev.nativecontract.demo.ios", "data"],
+        capture_output=True,
+        text=True,
+        timeout=timeout_seconds,
+    )
+    if container.returncode != 0 or not isinstance(container.stdout, str) or not container.stdout.strip():
+        raise OSError("owned iOS simulator app container is unavailable")
+    return Path(container.stdout.strip())
+
+
 def read_live_native_events(
-    *, platform, device, attempt_id, process_instance_id, command_runner=subprocess.run, timeout_seconds=15
+    *, platform, device, attempt_id, process_instance_id, command_runner=subprocess.run, timeout_seconds=15,
+    ios_container=None,
 ):
     """Read the frozen process-scoped audit file without exposing credential bytes."""
     parts = process_instance_id.split("/")
@@ -1003,15 +1085,10 @@ def read_live_native_events(
             raise OSError("owned Android native audit file is unavailable")
         return _native_events_from_bytes(result.stdout, process_instance_id=process_instance_id)
     if platform == "ios":
-        container = command_runner(
-            ["xcrun", "simctl", "get_app_container", device, "dev.nativecontract.demo.ios", "data"],
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
+        container = ios_container or query_ios_app_container(
+            device, command_runner=command_runner, timeout_seconds=timeout_seconds
         )
-        if container.returncode != 0 or not isinstance(container.stdout, str) or not container.stdout.strip():
-            raise OSError("owned iOS simulator app container is unavailable")
-        path = Path(container.stdout.strip()) / "Documents" / relative
+        path = Path(container) / "Documents" / relative
         try:
             return _native_events_from_bytes(path.read_bytes(), process_instance_id=process_instance_id)
         except OSError as exc:
@@ -1107,6 +1184,7 @@ class NativeProgressBridge:
         self.hook_status_seen = set()
         self.hook_arm_sequence_by_point = {}
         self.bootstrap_probe_command_refs = {}
+        self.ios_container_by_process = {}
 
     @staticmethod
     def _boolean(value):
@@ -1121,7 +1199,28 @@ class NativeProgressBridge:
             raise TimeoutError("native platform stage deadline exhausted")
         return min(maximum, remaining)
 
+    def _ios_container(self, process_id):
+        """Ask simctl once per app process: the app is not reinstalled while the process lives.
+
+        A query can take longer than 5 seconds on a loaded hosted runner, so it has its own
+        time limit instead of a share of the audit window.
+        """
+        if self.platform != "ios":
+            return None
+        if process_id not in self.ios_container_by_process:
+            for attempt in (1, 2):
+                try:
+                    self.ios_container_by_process[process_id] = query_ios_app_container(
+                        self.device, command_runner=self.command_runner, timeout_seconds=self._remaining_timeout(15)
+                    )
+                    break
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    if attempt == 2:
+                        raise TimeoutError(f"iOS app container was not found in 2 queries: {exc}") from exc
+        return self.ios_container_by_process[process_id]
+
     def _read_native_events_until(self, process_id, select, *, description):
+        ios_container = self._ios_container(process_id)
         started = time.monotonic()
         retry_deadline = started + 15
         if self.deadline is not None:
@@ -1140,9 +1239,8 @@ class NativeProgressBridge:
                     attempt_id=self.attempt_id,
                     process_instance_id=process_id,
                     command_runner=self.command_runner,
-                    # A hung simctl lookup must leave part of the unchanged
-                    # 15-second audit window for a fresh query.
-                    timeout_seconds=min(5 if self.platform == 'ios' else 15, remaining),
+                    timeout_seconds=min(15, remaining),
+                    ios_container=ios_container,
                 )
                 selected = select(events)
                 return selected
@@ -1154,6 +1252,26 @@ class NativeProgressBridge:
                 reason = "stable error window" if last_error is not None else "retry window"
                 raise TimeoutError(f"{description} was not visible before the 15-second audit {reason}{detail}") from last_error
             time.sleep(min(0.05, remaining))
+
+    def _transport_result(self, process_id, wire_tag):
+        """Say what the app recorded for one request, to explain a failed release."""
+        try:
+            events = read_live_native_events(
+                platform=self.platform,
+                device=self.device,
+                attempt_id=self.attempt_id,
+                process_instance_id=process_id,
+                command_runner=self.command_runner,
+                timeout_seconds=self._remaining_timeout(15),
+                ios_container=self._ios_container(process_id),
+            )
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+            return f"the app's record of this request could not be read ({type(exc).__name__})"
+        results = [
+            f"{event.get('outcome')}/{event.get('failureCode')}" for event in events
+            if event.get("kind") == "transportReceived" and event.get("requestTag") == wire_tag
+        ]
+        return f"the app recorded transport results {results} for this request"
 
     def _bootstrap_probe_command_ref(self, status, snapshot=None):
         process_id = status["processInstanceId"]
@@ -1306,6 +1424,7 @@ class NativeProgressBridge:
         ):
             raise ValueError("detached-effect wait has a mismatched frozen origin")
 
+        ios_container = self._ios_container(process_id)
         deadline = time.monotonic() + 60
         if self.deadline is not None:
             deadline = min(deadline, self.deadline)
@@ -1319,6 +1438,7 @@ class NativeProgressBridge:
                     process_instance_id=process_id,
                     command_runner=self.command_runner,
                     timeout_seconds=min(15, deadline - time.monotonic()),
+                    ios_container=ios_container,
                 )
                 last_read_error = None
             except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
@@ -1497,7 +1617,16 @@ class NativeProgressBridge:
             self._record_replay_status(status)
         elif status["phase"] == "releaseRequested":
             command = status.get("command", "")
-            if not command.startswith("Deliver(replay,"):
+            if command.endswith(",timeout)"):
+                # The server stays silent; only the app's own timeout ends this request.
+                confirm_withheld_delivery(
+                    self.run,
+                    process_instance_id=process_id,
+                    controller_events=self.controller_events,
+                    known_server_sequences=self.known_server_sequences,
+                    timeout_seconds=self._remaining_timeout(10),
+                )
+            elif not command.startswith("Deliver(replay,"):
                 wire_tag = self._read_native_events_until(
                     process_id,
                     lambda native_events: _wire_tag_for_delivery(
@@ -1509,16 +1638,19 @@ class NativeProgressBridge:
                     ),
                     description="unconsumed native Deliver slot",
                 )
-                release_pending_delivery(
-                    self.run,
-                    command=command,
-                    variant=self.variant,
-                    process_instance_id=process_id,
-                    wire_tag=wire_tag,
-                    controller_events=self.controller_events,
-                    known_server_sequences=self.known_server_sequences,
-                    timeout_seconds=self._remaining_timeout(10),
-                )
+                try:
+                    release_pending_delivery(
+                        self.run,
+                        command=command,
+                        variant=self.variant,
+                        process_instance_id=process_id,
+                        wire_tag=wire_tag,
+                        controller_events=self.controller_events,
+                        known_server_sequences=self.known_server_sequences,
+                        timeout_seconds=self._remaining_timeout(_DELIVERY_RELEASE_SECONDS),
+                    )
+                except TimeoutError as exc:
+                    raise TimeoutError(f"{exc}; {self._transport_result(process_id, wire_tag)}") from exc
         elif status["phase"] == "end":
             self.end_seen.add(process_id)
 
@@ -1768,10 +1900,16 @@ def platform_screenshot_rows(platform_root: Path, case_root: Path, rows: list[di
     return output
 
 
+def _refresh_timeout_argument(value):
+    if type(value) is not int or not 1 <= value <= 60_000:
+        raise ValueError("refreshTimeoutMillis must be an integer from 1 to 60000")
+    return str(value)
+
+
 def _android_instrumentation_argv(
     *, serial, scenario_id, run_id, process_instance_id, launch_ordinal,
     base_url, scenario_phase, cancel_mode, scenario_inventory_sha256, control_inventory_sha256,
-    variant_id=None, store_fault=None, arm_point=None, arm_target=None,
+    variant_id=None, store_fault=None, arm_point=None, arm_target=None, refresh_timeout_millis=None,
 ):
     if not isinstance(serial, str) or not serial.strip():
         raise ValueError("an explicit Android serial is required")
@@ -1830,6 +1968,8 @@ def _android_instrumentation_argv(
         argv.extend(["-e", "storeFault", store_fault])
     if arm_point is not None:
         argv.extend(["-e", "armPoint", arm_point, "-e", "armTarget", arm_target])
+    if refresh_timeout_millis is not None:
+        argv.extend(["-e", "refreshTimeoutMillis", _refresh_timeout_argument(refresh_timeout_millis)])
     argv.append(_ANDROID_COMPONENT)
     return argv
 
@@ -1897,7 +2037,7 @@ def _ios_launch_environment(
     *, scenario_id, run_id, process_instance_id, launch_ordinal, base_url,
     scenario_phase, cancel_mode, scenario_inventory_path, scenario_inventory_sha256,
     control_inventory_path, control_inventory_sha256, variant_id=None,
-    store_fault=None, arm_point=None, arm_target=None,
+    store_fault=None, arm_point=None, arm_target=None, refresh_timeout_millis=None,
 ):
     if process_instance_id != android_process_instance_id(
         process_instance_id.split("/", 1)[0] if isinstance(process_instance_id, str) else "",
@@ -1945,6 +2085,9 @@ def _ios_launch_environment(
         "NATIVE_CONTRACT_STORE_FAULT": store_fault,
         "NATIVE_CONTRACT_ARM_POINT": arm_point,
         "NATIVE_CONTRACT_ARM_TARGET": arm_target,
+        "NATIVE_CONTRACT_REFRESH_TIMEOUT_MILLIS": (
+            None if refresh_timeout_millis is None else _refresh_timeout_argument(refresh_timeout_millis)
+        ),
     }
     native_environment.update({key: value for key, value in optional.items() if value is not None})
     return {"TEST_RUNNER_" + key: value for key, value in native_environment.items()}
@@ -2548,18 +2691,40 @@ def ios_screenshot_rows(directory, *, scenario_id, ordinal,
     return sorted(rows, key=lambda row: row["path"])
 
 
-def _copy_ios_process_artifacts(device, process_id, ordinal, scenario_id, case_root, *, command_runner=subprocess.run):
+def xctest_failures(runner_output, limit=5):
+    """The lines that say why xcodebuild exited nonzero, for the job log.
+
+    When no test reported a failure, for example because the test runner never connected,
+    these are xcodebuild's own last lines.
+    """
+    lines = []
+    for name in ("stdout.log", "stderr.log"):
+        try:
+            text = (Path(runner_output) / name).read_text(errors="replace")
+        except OSError:
+            continue
+        lines += [line.strip()[:400] for line in text.splitlines() if line.strip() and not _SENSITIVE_TEXT.search(line)]
+    failures = [line for line in lines if " error: -[" in line]
+    if failures:
+        return failures[:limit]
+    errors = [line for line in lines if "error:" in line.lower() or "Testing failed" in line]
+    return errors[:limit] + [line for line in lines[-15:] if line not in errors[:limit]]
+
+
+def _copy_ios_process_artifacts(device, process_id, ordinal, scenario_id, case_root, *, command_runner=subprocess.run,
+                                ios_container=None):
     attempt_id = process_id.split("/", 1)[0]
     relative = f"Documents/native-harness/{attempt_id}/{scenario_id}/p{ordinal}/native-events.jsonl"
-    container = command_runner(
-        ["xcrun", "simctl", "get_app_container", device, "dev.nativecontract.demo.ios", "data"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    if container.returncode != 0 or not container.stdout.strip():
-        raise OSError("owned iOS app container is unavailable for trace export")
-    source = Path(container.stdout.strip()) / relative
+    ios_container = ios_container or find_ios_app_container(device)
+    if ios_container is None:
+        container = _simctl(
+            ["xcrun", "simctl", "get_app_container", device, "dev.nativecontract.demo.ios", "data"],
+            command_runner=command_runner,
+        )
+        if container.returncode != 0 or not container.stdout.strip():
+            raise OSError("owned iOS app container is unavailable for trace export")
+        ios_container = container.stdout.strip()
+    source = Path(ios_container) / relative
     events = _native_events_from_bytes(source.read_bytes(), process_instance_id=process_id)
     relative_path = Path(scenario_id) / f"p{ordinal}" / "native.jsonl"
     target = Path(case_root) / relative_path
@@ -2796,18 +2961,23 @@ def _android_force_stop(serial, process_id, launch_ordinal, controller_events, c
 def _ios_terminate_app(device, process_id, launch_ordinal, controller_events, command_runner=subprocess.run):
     package = "dev.nativecontract.demo.ios"
     argv = ["xcrun", "simctl", "terminate", device, package]
-    result = command_runner(argv, capture_output=True, text=True, timeout=15)
+    try:
+        result = command_runner(argv, capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        # simctl can hang after XCUITest has already stopped the app. No reply is not
+        # a refusal: the independent absence probe below decides.
+        result = None
     # XCUITest may already have torn down its application. This specific OS
     # response is acceptable only with a successful independent absence probe.
-    already_stopped = (
+    already_stopped = result is not None and (
         result.returncode == 3
         and "domain=NSPOSIXErrorDomain, code=3" in result.stderr
         and "found nothing to terminate" in result.stderr
     )
-    if result.returncode != 0 and not already_stopped:
+    if result is not None and result.returncode != 0 and not already_stopped:
         raise OSError("owned iOS app termination was not confirmed")
     probe_argv = ["xcrun", "simctl", "spawn", device, "launchctl", "list"]
-    probe = command_runner(probe_argv, capture_output=True, text=True, timeout=15)
+    probe = _simctl(probe_argv, command_runner=command_runner)
     lines = probe.stdout.splitlines()
     if probe.returncode != 0 or not lines or lines[0].split() != ["PID", "Status", "Label"]:
         raise OSError("owned iOS app process absence probe failed")
@@ -2819,8 +2989,10 @@ def _ios_terminate_app(device, process_id, launch_ordinal, controller_events, co
             raise OSError("owned iOS app process is still running")
     _append_controller_event(controller_events, "forceStopped", process_id, pidAbsent=True)
     _append_controller_event(controller_events, "terminated", process_id, launchOrdinal=launch_ordinal)
+    terminate_row = {"argv": argv, "exitCode": None, "stdout": "", "stderr": "", "timedOut": True} if result is None else {
+        "argv": argv, "exitCode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
     return [
-        {"argv": argv, "exitCode": result.returncode, "stdout": result.stdout, "stderr": result.stderr},
+        terminate_row,
         {"argv": probe_argv, "exitCode": probe.returncode, "stdout": probe.stdout, "stderr": probe.stderr},
     ]
 
@@ -2834,7 +3006,7 @@ def _remaining_seconds(deadline):
 
 def _android_scenario_argv(
     *, serial, scenario_id, run_id, process_id, ordinal, base_url, phase,
-    cancel_mode, scenario_digest, control_digest, variant_id, store_fault,
+    cancel_mode, scenario_digest, control_digest, variant_id, store_fault, refresh_timeout_millis=None,
 ):
     arm_point, arm_target = ("beforeBootstrapClear", "bootstrap") if ordinal == 2 and scenario_id.startswith("APP-12-") else (None, None)
     return _android_instrumentation_argv(
@@ -2852,12 +3024,13 @@ def _android_scenario_argv(
         store_fault=store_fault,
         arm_point=arm_point,
         arm_target=arm_target,
+        refresh_timeout_millis=refresh_timeout_millis,
     )
 
 
 def _launch_environment(
     *, platform, candidate, scenario_id, run_id, process_id, ordinal, base_url,
-    cancel_mode, variant_id, store_fault, scenario_digest, control_digest,
+    cancel_mode, variant_id, store_fault, scenario_digest, control_digest, refresh_timeout_millis=None,
 ):
     phase = "single"
     if scenario_id.startswith("APP-12-"):
@@ -2880,6 +3053,7 @@ def _launch_environment(
             store_fault=store_fault,
             arm_point=arm_point,
             arm_target=arm_target,
+            refresh_timeout_millis=refresh_timeout_millis,
         )
     return {}
 
@@ -2987,6 +3161,7 @@ def _run_case(
                     control_digest=control_digest,
                     variant_id=variant_id,
                     store_fault=store_fault,
+                    refresh_timeout_millis=resolved_scenario.get("refreshTimeoutMillis"),
                 )
                 parser = AndroidInstrumentationStatusParser(
                     expected_scenario_id=scenario_id,
@@ -3020,6 +3195,7 @@ def _run_case(
                     cancel_mode=cancel_mode,
                     variant_id=variant_id,
                     store_fault=store_fault,
+                    refresh_timeout_millis=resolved_scenario.get("refreshTimeoutMillis"),
                     scenario_digest=scenario_digest,
                     control_digest=control_digest,
                 ))
@@ -3044,6 +3220,9 @@ def _run_case(
                     exitCode=runner_result["exitCode"], timedOut=runner_result["timedOut"],
                     seconds=time.monotonic() - runner_started,
                 )
+                if platform == "ios" and runner_result["exitCode"] != 0:
+                    for line in xctest_failures(runner_output):
+                        progress.event("launch-runner-failure", scenario=scenario_id, launch=ordinal, detail=line)
             except (OSError, ValueError, TimeoutError) as exc:
                 infra_detail = f"native test runner failed for launch {ordinal}: {exc}"
                 progress.event("launch-runner-error", scenario=scenario_id, variant=variant_id, launch=ordinal,
@@ -3058,7 +3237,8 @@ def _run_case(
                     )
                 else:
                     process_events, native_relative, screenshots = _copy_ios_process_artifacts(
-                        device, process_id, ordinal, scenario_id, case_root, command_runner=command_runner
+                        device, process_id, ordinal, scenario_id, case_root, command_runner=command_runner,
+                        ios_container=status_bridge.ios_container_by_process.get(process_id),
                     )
                     progress.event("launch-copy-end", scenario=scenario_id, variant=variant_id, launch=ordinal,
                                    seconds=time.monotonic() - artifacts_started)

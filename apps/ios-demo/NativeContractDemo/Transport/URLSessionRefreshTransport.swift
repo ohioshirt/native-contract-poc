@@ -3,6 +3,8 @@ import Foundation
 final class URLSessionRefreshTransport: NSObject, RefreshTransport, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     typealias CompletionObserver = @Sendable (Completion) -> Void
 
+    static let defaultTimeoutMillis = 75_000
+
     private final class RequestContext: @unchecked Sendable {
         let slot: RefreshSlot
         let completion: @Sendable (Completion) -> Void
@@ -21,6 +23,7 @@ final class URLSessionRefreshTransport: NSObject, RefreshTransport, URLSessionDa
 
     private let baseURL: URL
     private let runId: String
+    private let timeout: TimeInterval
     private let lock = NSLock()
     private var contexts: [Int: RequestContext] = [:]
     private var session: URLSession!
@@ -28,17 +31,19 @@ final class URLSessionRefreshTransport: NSObject, RefreshTransport, URLSessionDa
     init(
         baseURL: URL,
         runId: String,
+        timeoutMillis: Int = defaultTimeoutMillis,
         onCompletionCaptured: CompletionObserver? = nil,
         urlProtocolClasses: [AnyClass]? = nil
     ) {
         self.baseURL = baseURL
         self.runId = runId
+        self.timeout = Double(timeoutMillis) / 1_000
         self.onCompletionCaptured = onCompletionCaptured
         super.init()
 
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 75
-        configuration.timeoutIntervalForResource = 75
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout
         configuration.waitsForConnectivity = false
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
@@ -58,9 +63,10 @@ final class URLSessionRefreshTransport: NSObject, RefreshTransport, URLSessionDa
         credential: Credential,
         completion: @escaping @Sendable (Completion) -> Void
     ) -> any TransportHandle {
-        let request: URLRequest
+        var request: URLRequest
         do {
             request = try RefreshWire.makeRequest(baseURL: baseURL, runId: runId, slot: slot, credential: credential)
+            request.timeoutInterval = timeout
         } catch {
             let captured = Completion(slot: slot, outcome: .failure("invalidRequest"))
             DispatchQueue.global(qos: .userInitiated).async { [onCompletionCaptured] in
@@ -121,12 +127,30 @@ final class URLSessionRefreshTransport: NSObject, RefreshTransport, URLSessionDa
         completionHandler(nil)
     }
 
+    /// URLSession can finish without an error although the body is shorter than its Content-Length,
+    /// for example with status 401. An encoded body is already decoded here, so its length cannot be compared.
+    private static func endedEarly(_ response: URLResponse?, received: Int) -> Bool {
+        guard let response = response as? HTTPURLResponse,
+              response.value(forHTTPHeaderField: "Content-Encoding") == nil else { return false }
+        // Without a Content-Length the expected length is -1.
+        return Int64(received) < response.expectedContentLength
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let context = lock.withLock({ contexts.removeValue(forKey: task.taskIdentifier) }) else { return }
         let outcome: RefreshOutcome
-        if context.responseTooLarge {
+        let errorCode = (error as? URLError)?.code
+        if let statusCode = context.statusCode, RefreshWire.isServerFailure(statusCode) {
+            outcome = .failure("server")
+        } else if context.responseTooLarge {
+            outcome = .failure("malformed")
+        } else if errorCode == .timedOut {
+            outcome = .failure("timeout")
+        } else if errorCode == .cannotParseResponse {
             outcome = .failure("malformed")
         } else if error != nil {
+            outcome = .failure("disconnected")
+        } else if Self.endedEarly(task.response, received: context.body.count) {
             outcome = .failure("disconnected")
         } else if let statusCode = context.statusCode {
             outcome = RefreshWire.parseResponse(

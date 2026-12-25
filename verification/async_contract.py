@@ -1,10 +1,10 @@
 """Independent async JSON contract oracle, generators, and strict wire validators."""
 from itertools import product
 
-from verification.contract import validate_async
+from verification.contract import REFRESH_FAILURE_POLICY, RESPONSE_EVENTS, validate_async
 
 SIMPLE = ("LoginSucceeded", "Logout", "TokenExpired")
-RESPONSES = ("RefreshSucceeded", "RefreshFailed")
+RESPONSES = RESPONSE_EVENTS
 MAX_ID = 9223372036854775807
 
 
@@ -72,12 +72,12 @@ def named_scenarios(spec):
     return [
         {"scenario": "unissued-low32-collision", "nextRequestId": 1, "events": [
             "LoginSucceeded", "TokenExpired",
-            {"event": "RefreshFailed", "requestId": (1 << 32) + 1},
+            {"event": "RefreshRejected", "requestId": (1 << 32) + 1},
             {"event": "RefreshSucceeded", "requestId": 1},
         ]},
         {"scenario": "unissued-double-collision", "nextRequestId": 1 << 53, "events": [
             "LoginSucceeded", "TokenExpired",
-            {"event": "RefreshFailed", "requestId": (1 << 53) + 1},
+            {"event": "RefreshRejected", "requestId": (1 << 53) + 1},
             {"event": "RefreshSucceeded", "requestId": 1 << 53},
         ]},
         {"scenario": "stale-failure-during-fourth-refresh", "events": [
@@ -85,7 +85,7 @@ def named_scenarios(spec):
             "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1},
             "TokenExpired", {"event": "RefreshSucceeded", "requestId": 2},
             "TokenExpired", {"event": "RefreshSucceeded", "requestId": 3},
-            "TokenExpired", {"event": "RefreshFailed", "requestId": 1},
+            "TokenExpired", {"event": "RefreshRejected", "requestId": 1},
             {"event": "RefreshSucceeded", "requestId": 4},
         ]},
         {"scenario": "canceled-success-after-logout-new-request", "events": [
@@ -93,13 +93,13 @@ def named_scenarios(spec):
             {"event": "RefreshSucceeded", "requestId": 1},
             {"event": "RefreshSucceeded", "requestId": 2}, "TokenExpired",
         ]},
-        {"scenario": "canceled-failure-after-logout-new-request", "events": ["LoginSucceeded", "TokenExpired", "Logout", "LoginSucceeded", "TokenExpired", {"event": "RefreshFailed", "requestId": 1}, {"event": "RefreshFailed", "requestId": 2}]},
-        {"scenario": "logout-after-final-allocation-preserves-exhaustion", "nextRequestId": MAX_ID, "events": ["LoginSucceeded", "TokenExpired", "Logout", {"event": "RefreshSucceeded", "requestId": MAX_ID}, {"event": "RefreshFailed", "requestId": MAX_ID}, "LoginSucceeded", "TokenExpired"]},
+        {"scenario": "canceled-failure-after-logout-new-request", "events": ["LoginSucceeded", "TokenExpired", "Logout", "LoginSucceeded", "TokenExpired", {"event": "RefreshRejected", "requestId": 1}, {"event": "RefreshRejected", "requestId": 2}]},
+        {"scenario": "logout-after-final-allocation-preserves-exhaustion", "nextRequestId": MAX_ID, "events": ["LoginSucceeded", "TokenExpired", "Logout", {"event": "RefreshSucceeded", "requestId": MAX_ID}, {"event": "RefreshRejected", "requestId": MAX_ID}, "LoginSucceeded", "TokenExpired"]},
         {"scenario": "old-success-after-new-request", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, {"event": "RefreshSucceeded", "requestId": 2}]},
-        {"scenario": "old-failure-after-new-request", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, "TokenExpired", {"event": "RefreshFailed", "requestId": 1}, {"event": "RefreshFailed", "requestId": 2}]},
+        {"scenario": "old-failure-after-new-request", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, "TokenExpired", {"event": "RefreshRejected", "requestId": 1}, {"event": "RefreshRejected", "requestId": 2}]},
         {"scenario": "old-reply-after-logout-login", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, "Logout", "LoginSucceeded", {"event": "RefreshSucceeded", "requestId": 1}]},
         {"scenario": "old-success-after-accepted-logout-with-new-request", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, "Logout", "LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, {"event": "RefreshSucceeded", "requestId": 2}]},
-        {"scenario": "old-failure-after-accepted-logout-with-new-request", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, "Logout", "LoginSucceeded", "TokenExpired", {"event": "RefreshFailed", "requestId": 1}, {"event": "RefreshFailed", "requestId": 2}]},
+        {"scenario": "old-failure-after-accepted-logout-with-new-request", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, "Logout", "LoginSucceeded", "TokenExpired", {"event": "RefreshRejected", "requestId": 1}, {"event": "RefreshRejected", "requestId": 2}]},
         {"scenario": "accepted-logout-counter-never-resets", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, "Logout", "LoginSucceeded", "TokenExpired"]},
         {"scenario": "duplicate-completion", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 1}, {"event": "RefreshSucceeded", "requestId": 1}]},
         {"scenario": "future-unissued-id", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 2}]},
@@ -107,6 +107,11 @@ def named_scenarios(spec):
         {"scenario": "refreshing-logout-" + spec["async"]["logoutWhileRefreshing"], "events": ["LoginSucceeded", "TokenExpired", "Logout", {"event": "RefreshSucceeded", "requestId": 1}]},
         {"scenario": "allocate-signed64-maximum", "nextRequestId": MAX_ID, "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": MAX_ID}, "TokenExpired"]},
         {"scenario": "allocate-final-two-signed64-ids", "nextRequestId": MAX_ID - 1, "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": MAX_ID - 1}, "TokenExpired", {"event": "RefreshSucceeded", "requestId": MAX_ID}, "TokenExpired"]},
+        {"scenario": "unavailable-then-retry-allocates-next-id", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshUnavailable", "requestId": 1}, "TokenExpired", {"event": "RefreshSucceeded", "requestId": 2}, "TokenExpired"]},
+        {"scenario": "old-unavailable-after-retry", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshUnavailable", "requestId": 1}, "TokenExpired", {"event": "RefreshUnavailable", "requestId": 1}, {"event": "RefreshUnavailable", "requestId": 2}, "Logout"]},
+        {"scenario": "old-rejection-after-unavailable-retry", "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshUnavailable", "requestId": 1}, {"event": "RefreshRejected", "requestId": 1}, "TokenExpired", {"event": "RefreshRejected", "requestId": 1}, {"event": "RefreshRejected", "requestId": 2}]},
+        {"scenario": "canceled-unavailable-after-logout-new-request", "events": ["LoginSucceeded", "TokenExpired", "Logout", {"event": "RefreshUnavailable", "requestId": 1}, "LoginSucceeded", "TokenExpired", {"event": "RefreshUnavailable", "requestId": 1}, {"event": "RefreshUnavailable", "requestId": 2}]},
+        {"scenario": "unavailable-at-signed64-maximum-then-exhaustion", "nextRequestId": MAX_ID, "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshUnavailable", "requestId": MAX_ID}, "TokenExpired", "Logout"]},
         {"scenario": "cross-json-safe-integer-boundary", "nextRequestId": 9007199254740991, "events": ["LoginSucceeded", "TokenExpired", {"event": "RefreshSucceeded", "requestId": 9007199254740991}, "TokenExpired", {"event": "RefreshSucceeded", "requestId": 9007199254740992}]},
     ]
 
@@ -160,6 +165,10 @@ def policy_errors(spec, state, pending, next_id, event, result):
     if event["event"] in RESPONSES and (state != "Refreshing" or pending != event["requestId"]):
         if result != unchanged:
             errors.append("stale response preserves full triple with no effects or rejection")
+    elif event["event"] in REFRESH_FAILURE_POLICY:
+        next_state, effects, _ = REFRESH_FAILURE_POLICY[event["event"]]
+        if result != {**unchanged, "state": next_state, "pendingRequestId": None, "effects": [{"effect": effect} for effect in effects]}:
+            errors.append(f"{event['event']} refresh failure policy")
     if result["rejection"] == spec["async"]["exhaustionRejection"]:
         if result != {**unchanged, "rejection": spec["async"]["exhaustionRejection"]} or (state, event["event"], next_id) != ("Authenticated", "TokenExpired", None):
             errors.append("exhaustion rejection is atomic")
@@ -212,7 +221,7 @@ def _wire_shape_errors(document, expected, spec=None):
             if j >= len(exp["steps"]): continue
             want = exp["steps"][j]
             try:
-                actual_event = _event_object(step["event"], ("LoginSucceeded", "Logout", "TokenExpired", "RefreshSucceeded", "RefreshFailed"))
+                actual_event = _event_object(step["event"], SIMPLE + RESPONSES)
             except (ValueError, TypeError, KeyError):
                 actual_event = None
             if actual_event is None or actual_event != want["event"]:

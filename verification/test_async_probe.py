@@ -31,9 +31,9 @@ class ProbeTests(unittest.TestCase):
                     self.assertIsNone(result["rejection"])
 
     def test_every_issued_stale_reply_only(self):
-        stale = response("RefreshFailed", 4)
+        stale = response("RefreshRejected", 4)
         events = [LOGIN, EXPIRE, response("RefreshSucceeded", 4), stale, EXPIRE,
-                  response("RefreshFailed", 3), response("RefreshFailed", 6),
+                  response("RefreshRejected", 3), response("RefreshRejected", 6),
                   stale, stale, response("RefreshSucceeded", 5)]
         row = {"scenario": "mixed", "events": events, "nextRequestId": 4}
         trace = oracle("mixed", events, self.spec, 4)

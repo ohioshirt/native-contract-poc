@@ -80,7 +80,7 @@ private struct WireEvent: Decodable {
         } else {
             requestId = nil
         }
-        let isResponse = name == "RefreshSucceeded" || name == "RefreshFailed"
+        let isResponse = ["RefreshSucceeded", "RefreshRejected", "RefreshUnavailable"].contains(name)
         guard isResponse == (requestId != nil) else {
             throw AsyncTraceDocumentError.invalidShape("only response events require requestId")
         }
@@ -201,7 +201,8 @@ public enum AsyncTraceDocumentProcessor {
         case "Logout": .logout
         case "TokenExpired": .tokenExpired
         case "RefreshSucceeded": .refreshSucceeded(requestId: event.requestId!)
-        case "RefreshFailed": .refreshFailed(requestId: event.requestId!)
+        case "RefreshRejected": .refreshRejected(requestId: event.requestId!)
+        case "RefreshUnavailable": .refreshUnavailable(requestId: event.requestId!)
         default: throw AsyncTraceDocumentError.unknownEvent(event.name)
         }
     }

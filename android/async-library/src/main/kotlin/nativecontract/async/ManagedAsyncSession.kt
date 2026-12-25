@@ -16,7 +16,8 @@ sealed interface ManagedEvent {
     data object Logout : ManagedEvent
     data object TokenExpired : ManagedEvent
     class RefreshSucceeded(val request: RefreshRequest) : ManagedEvent
-    class RefreshFailed(val request: RefreshRequest) : ManagedEvent
+    class RefreshRejected(val request: RefreshRequest) : ManagedEvent
+    class RefreshUnavailable(val request: RefreshRequest) : ManagedEvent
 }
 
 sealed interface ManagedEffect {
@@ -50,7 +51,8 @@ class ManagedAsyncSession(nextRequestId: Long = 1L) {
     fun handle(event: ManagedEvent): ManagedResult = synchronized(monitor) {
         val request = when (event) {
             is ManagedEvent.RefreshSucceeded -> event.request
-            is ManagedEvent.RefreshFailed -> event.request
+            is ManagedEvent.RefreshRejected -> event.request
+            is ManagedEvent.RefreshUnavailable -> event.request
             else -> null
         }
         if (request != null) {
@@ -63,7 +65,8 @@ class ManagedAsyncSession(nextRequestId: Long = 1L) {
             ManagedEvent.Logout -> AsyncEvent.Logout
             ManagedEvent.TokenExpired -> AsyncEvent.TokenExpired
             is ManagedEvent.RefreshSucceeded -> AsyncEvent.RefreshSucceeded(event.request.requestId)
-            is ManagedEvent.RefreshFailed -> AsyncEvent.RefreshFailed(event.request.requestId)
+            is ManagedEvent.RefreshRejected -> AsyncEvent.RefreshRejected(event.request.requestId)
+            is ManagedEvent.RefreshUnavailable -> AsyncEvent.RefreshUnavailable(event.request.requestId)
         }
         val result = session.handle(lowLevelEvent)
         val effects = result.effects.map { effect ->

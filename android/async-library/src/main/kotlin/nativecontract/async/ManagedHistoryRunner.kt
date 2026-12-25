@@ -71,7 +71,7 @@ private fun parseScenario(source: JsonObject): Scenario {
         val tokenRef = when (name) {
             null -> null
             "LoginSucceeded", "Logout", "TokenExpired" -> { event.exactKeys("event"); null }
-            "RefreshSucceeded", "RefreshFailed" -> {
+            "RefreshSucceeded", "RefreshRejected", "RefreshUnavailable" -> {
                 event.exactKeys("event", "tokenRef")
                 val ref = event["tokenRef"]!!.jsonObject
                 ref.exactKeys("operationId", "effectIndex")
@@ -129,7 +129,8 @@ private fun runTrial(scenario: Scenario, trial: Int): JsonObject {
                         "Logout" -> ManagedEvent.Logout
                         "TokenExpired" -> ManagedEvent.TokenExpired
                         "RefreshSucceeded" -> ManagedEvent.RefreshSucceeded(checkNotNull(token).request)
-                        "RefreshFailed" -> ManagedEvent.RefreshFailed(checkNotNull(token).request)
+                        "RefreshRejected" -> ManagedEvent.RefreshRejected(checkNotNull(token).request)
+                        "RefreshUnavailable" -> ManagedEvent.RefreshUnavailable(checkNotNull(token).request)
                         else -> null
                     }
                     val session = sessions.getValue(op.owner)

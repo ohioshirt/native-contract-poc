@@ -101,6 +101,14 @@ LogoutPolicy ==
       /\ effects = << >>
       /\ rejection = NoRejection
 
+\* Credentials are cleared by a confirmed rejection, never by an unknown outcome.
+RefreshFailurePolicy ==
+  responseClass = "CURRENT" =>
+    /\ event = "RefreshRejected" =>
+         state = "Unauthenticated" /\ ~pending /\ effects = << "ClearCredentials" >>
+    /\ event = "RefreshUnavailable" =>
+         state = "Authenticated" /\ ~pending /\ effects = << >>
+
 RowTransitionSound ==
   event = "__initial__" \/ rejection = ExhaustionRejection \/ responseClass = "STALE" \/
   \E row \in AsyncRows:

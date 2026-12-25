@@ -12,17 +12,20 @@ final class ReducerTests: XCTestCase {
             (.unauthenticated, .logout, .unauthenticated, []),
             (.unauthenticated, .tokenExpired, .unauthenticated, []),
             (.unauthenticated, .refreshSucceeded, .unauthenticated, []),
-            (.unauthenticated, .refreshFailed, .unauthenticated, []),
+            (.unauthenticated, .refreshRejected, .unauthenticated, []),
+            (.unauthenticated, .refreshUnavailable, .unauthenticated, []),
             (.authenticated, .loginSucceeded, .authenticated, [.clearCredentials]),
             (.authenticated, .logout, .unauthenticated, [.clearCredentials]),
             (.authenticated, .tokenExpired, .refreshing, [.requestTokenRefresh]),
             (.authenticated, .refreshSucceeded, .authenticated, []),
-            (.authenticated, .refreshFailed, .authenticated, []),
+            (.authenticated, .refreshRejected, .authenticated, []),
+            (.authenticated, .refreshUnavailable, .authenticated, []),
             (.refreshing, .loginSucceeded, .refreshing, []),
             (.refreshing, .logout, .refreshing, []),
             (.refreshing, .tokenExpired, .refreshing, []),
             (.refreshing, .refreshSucceeded, .authenticated, []),
-            (.refreshing, .refreshFailed, .unauthenticated, [.clearCredentials]),
+            (.refreshing, .refreshRejected, .unauthenticated, [.clearCredentials]),
+            (.refreshing, .refreshUnavailable, .authenticated, []),
         ]
 
         for (initial, event, expectedState, expectedEffects) in cases {

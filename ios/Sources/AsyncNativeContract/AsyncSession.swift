@@ -7,7 +7,8 @@ public enum AsyncAuthEvent: Equatable {
     case logout
     case tokenExpired
     case refreshSucceeded(requestId: Int64)
-    case refreshFailed(requestId: Int64)
+    case refreshRejected(requestId: Int64)
+    case refreshUnavailable(requestId: Int64)
 }
 
 public enum AsyncAuthEffect: Equatable {
@@ -72,7 +73,7 @@ public struct AsyncSession {
     @discardableResult
     public mutating func handle(_ event: AsyncAuthEvent) -> AsyncTransitionResult {
         switch event {
-        case .refreshSucceeded(let requestId), .refreshFailed(let requestId):
+        case .refreshSucceeded(let requestId), .refreshRejected(let requestId), .refreshUnavailable(let requestId):
             // Mutation-test anchor: removing this guard accepts stale/duplicate replies.
             guard state == .refreshing, pendingRequestId == requestId else {
                 return result(effects: [])
@@ -80,6 +81,10 @@ public struct AsyncSession {
             if case .refreshSucceeded = event {
                 phase = .authenticated
                 return result(effects: [])
+            }
+            if case .refreshUnavailable = event {
+                phase = .authenticated // PATCH_SITE_REFRESH_UNAVAILABLE_STATE
+                return result(effects: []) // PATCH_SITE_REFRESH_UNAVAILABLE_EFFECT
             }
             phase = .unauthenticated
             return result(effects: [.clearCredentials])

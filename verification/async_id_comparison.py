@@ -20,7 +20,7 @@ def groups(spec):
     probes = [r for r in rows if r["scenario"] in collisions]
     control = {"scenario": "low32-neighbor", "nextRequestId": 1, "events": [
         {"event": "LoginSucceeded"}, {"event": "TokenExpired"},
-        {"event": "RefreshFailed", "requestId": (1 << 32) + 2},
+        {"event": "RefreshRejected", "requestId": (1 << 32) + 2},
         {"event": "RefreshSucceeded", "requestId": 1},
     ]}
     yield "probes", probes + [control]

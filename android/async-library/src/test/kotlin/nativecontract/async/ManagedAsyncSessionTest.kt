@@ -11,14 +11,14 @@ class ManagedAsyncSessionTest {
         return assertIs<ManagedEffect.RequestTokenRefresh>(session.handle(ManagedEvent.TokenExpired).effects.single()).request
     }
 
-    @Test fun foreignSameIdIsRejectedBeforeNumericCorrelationForBothResponses() {
+    @Test fun foreignSameIdIsRejectedBeforeNumericCorrelationForEveryResponse() {
         val a = ManagedAsyncSession()
         val b = ManagedAsyncSession()
         val foreign = issue(a)
         val local = issue(b)
         assertEquals(local.requestId, foreign.requestId)
         val before = ManagedSnapshot(AsyncState.Refreshing, 1L, 2L)
-        for (event in listOf(ManagedEvent.RefreshSucceeded(foreign), ManagedEvent.RefreshFailed(foreign))) {
+        for (event in listOf(ManagedEvent.RefreshSucceeded(foreign), ManagedEvent.RefreshRejected(foreign), ManagedEvent.RefreshUnavailable(foreign))) {
             val result = b.handle(event)
             assertEquals(before, result.snapshot)
             assertEquals(emptyList(), result.effects)
@@ -32,7 +32,7 @@ class ManagedAsyncSessionTest {
         val a = ManagedAsyncSession()
         val b = ManagedAsyncSession()
         val foreign = issue(a)
-        val result = b.handle(ManagedEvent.RefreshFailed(foreign))
+        val result = b.handle(ManagedEvent.RefreshRejected(foreign))
         assertEquals(ManagedSnapshot(AsyncState.Unauthenticated, null, 1L), result.snapshot)
         assertEquals(ManagedRejection.ForeignRequest, result.rejection)
         assertEquals(emptyList(), result.effects)
@@ -47,7 +47,7 @@ class ManagedAsyncSessionTest {
         assertEquals(emptyList(), session.handle(ManagedEvent.Logout).effects)
         val fresh = issue(session)
         assertEquals(2L, fresh.requestId)
-        for (event in listOf(ManagedEvent.RefreshSucceeded(old), ManagedEvent.RefreshFailed(old))) {
+        for (event in listOf(ManagedEvent.RefreshSucceeded(old), ManagedEvent.RefreshRejected(old), ManagedEvent.RefreshUnavailable(old))) {
             val ignored = session.handle(event)
             assertEquals(ManagedSnapshot(AsyncState.Refreshing, 2L, 3L), ignored.snapshot)
             assertEquals(emptyList(), ignored.effects)
@@ -55,10 +55,28 @@ class ManagedAsyncSessionTest {
         }
         val complete = session.handle(ManagedEvent.RefreshSucceeded(fresh))
         assertEquals(ManagedSnapshot(AsyncState.Authenticated, null, 3L), complete.snapshot)
-        val duplicate = session.handle(ManagedEvent.RefreshFailed(fresh))
+        val duplicate = session.handle(ManagedEvent.RefreshRejected(fresh))
         assertEquals(complete.snapshot, duplicate.snapshot)
         assertEquals(emptyList(), duplicate.effects)
         assertNull(duplicate.rejection)
+    }
+
+    @Test fun unavailableKeepsTheSessionAndItsLateDuplicateCannotAffectTheRetry() {
+        val session = ManagedAsyncSession()
+        val first = issue(session)
+        val unavailable = session.handle(ManagedEvent.RefreshUnavailable(first))
+        assertEquals(ManagedSnapshot(AsyncState.Authenticated, null, 2L), unavailable.snapshot)
+        assertEquals(emptyList(), unavailable.effects)
+        assertNull(unavailable.rejection)
+        val retry = assertIs<ManagedEffect.RequestTokenRefresh>(session.handle(ManagedEvent.TokenExpired).effects.single()).request
+        assertEquals(2L, retry.requestId)
+        val duplicate = session.handle(ManagedEvent.RefreshUnavailable(first))
+        assertEquals(ManagedSnapshot(AsyncState.Refreshing, 2L, 3L), duplicate.snapshot)
+        assertEquals(emptyList(), duplicate.effects)
+        assertNull(duplicate.rejection)
+        val rejected = session.handle(ManagedEvent.RefreshRejected(retry))
+        assertEquals(ManagedSnapshot(AsyncState.Unauthenticated, null, 3L), rejected.snapshot)
+        assertEquals(listOf(ManagedEffect.ClearCredentials), rejected.effects)
     }
 
     @Test fun aliasedReferencesShareOneHistoryAndResultsStayDetached() {
@@ -67,7 +85,7 @@ class ManagedAsyncSessionTest {
         val token = issue(alias)
         val before = session.snapshot()
         assertEquals(ManagedSnapshot(AsyncState.Refreshing, 1L, 2L), before)
-        alias.handle(ManagedEvent.RefreshFailed(token))
+        alias.handle(ManagedEvent.RefreshRejected(token))
         assertEquals(ManagedSnapshot(AsyncState.Unauthenticated, null, 2L), session.snapshot())
         assertEquals(ManagedSnapshot(AsyncState.Refreshing, 1L, 2L), before)
     }
@@ -100,7 +118,8 @@ class ManagedAsyncSessionTest {
         assertEquals(ManagedRejection.RequestIdExhausted, exhausted.rejection)
         assertEquals(emptyList(), exhausted.effects)
         assertEquals(exhausted.snapshot, session.handle(ManagedEvent.RefreshSucceeded(last)).snapshot)
-        assertEquals(exhausted.snapshot, session.handle(ManagedEvent.RefreshFailed(last)).snapshot)
+        assertEquals(exhausted.snapshot, session.handle(ManagedEvent.RefreshRejected(last)).snapshot)
+        assertEquals(exhausted.snapshot, session.handle(ManagedEvent.RefreshUnavailable(last)).snapshot)
     }
 
     @Test fun parallelExpirationIssuesOneTokenAndSnapshotsAreCoherent() {

@@ -39,10 +39,10 @@ python3 -m unittest discover -s verification -p 'test_*.py' -v
 
 `SKIP_MUTATIONS=1 bash scripts/verify.sh` は変更実験用の短いゲートです。この実行だけではMutationの成功を主張できません。Formal gateにskip設定はありません。ビルドキャッシュは`.gradle-home/`、`.swift-cache/`、`.formal-cache/`へ保存し、検証Artifactに混入させません。
 
-Async response correlationは仕様v4の追加profileとして検証します。既存の同期`TraceRunner`はそのまま保ち、Swiftの`AsyncTraceRunner`とKotlinの`async-library` runnerを使います。入力イベントは`{"event":"LoginSucceeded"}`のようなオブジェクトで、refresh応答だけ`requestId`を持ちます。シナリオは任意で正のsigned64 `nextRequestId`を指定でき、指定しない場合は1から始まります。出力は各ステップのstate、pendingRequestId、effect（要求IDを含む）、rejectionを検査し、IDも比較対象にします。AuthenticatedのLogoutは通常どおり処理し、Refreshing中のLogoutは相関を無効化し、Unauthenticatedへ遷移してClearCredentialsを返します。allocatorは保持し、旧応答はEffect/rejectionを返さず全状態を保持します。
+Async response correlationは仕様v5の追加profileとして検証します。既存の同期`TraceRunner`はそのまま保ち、Swiftの`AsyncTraceRunner`とKotlinの`async-library` runnerを使います。入力イベントは`{"event":"LoginSucceeded"}`のようなオブジェクトで、refresh応答だけ`requestId`を持ちます。シナリオは任意で正のsigned64 `nextRequestId`を指定でき、指定しない場合は1から始まります。出力は各ステップのstate、pendingRequestId、effect（要求IDを含む）、rejectionを検査し、IDも比較対象にします。更新の失敗は2種類です。`RefreshRejected`はサーバーが資格情報を拒否したことを表し、Unauthenticatedへ遷移してClearCredentialsを返します。`RefreshUnavailable`は結果を確認できなかったことを表し、Authenticatedへ戻ってEffectを返しません。次の`TokenExpired`は新しいIDで再試行します。AuthenticatedのLogoutは通常どおり処理し、Refreshing中のLogoutは相関を無効化し、Unauthenticatedへ遷移してClearCredentialsを返します。allocatorは保持し、旧応答はEffect/rejectionを返さず全状態を保持します。
 
 ```sh
-bash scripts/async-verify.sh                 # 7 event variants、長さ0〜5、名前付き境界trace
+bash scripts/async-verify.sh                 # 9 event variants、長さ0〜5、名前付き境界trace
 bash scripts/async-formal-verify.sh          # 抽象TLA+モデルとstale guard負例
 bash scripts/async-mutation-test.sh          # 非同期ID guard/counter resetの隔離Mutation
 ```
@@ -57,6 +57,8 @@ bash scripts/async-mutation-test.sh          # 非同期ID guard/counter reset�
 
 [Issue #6 の実験記録](docs/experiments/async-probe.md) では、公開状態から選ぶ最大2イベントと手動の回帰列の検出力を比較しています。
 
+[Issue #7 の実験記録](docs/experiments/refresh-failure.md) では、一時的な更新失敗で資格情報を消さない契約 v5 への変更と、列挙の増加による所要時間を記録しています。
+
 Async TLCモデルはpendingの真偽とCURRENT/STALEの関係を有限化します。CURRENTは同じ論理session instanceへ届き、現在のpending IDと一致する応答を表します。ID数値やネイティブ実装の refinement はモデルに含みません。同期APIや応答処理は呼び出し側が直列化します。
 
 例として、Runnerはstdinの`{"scenarios":[{"scenario":"example","events":["LoginSucceeded","TokenExpired"]}]}`を読み、stdoutへ`{"traces":[...]}`を返します。Swift Runnerは`ios/.build/debug/TraceRunner`、Kotlin Runnerは`android/library/build/install/library/bin/library`です。
@@ -67,11 +69,15 @@ Schema validatorは付属Schemaで使うJSON Schemaの部分集合を実装し�
 
 A: SwiftのTokenExpiredをUnauthenticatedへ誤遷移 → Swift FAIL / Kotlin PASS / Differential FAIL。
 
-B: KotlinのRefreshFailedからClearCredentialsを除去 → Swift PASS / Kotlin FAIL / Differential FAIL。
+B: KotlinのRefreshRejectedからClearCredentialsを除去 → Swift PASS / Kotlin FAIL / Differential FAIL。
 
 C: 両実装のLogoutからClearCredentialsを除去 → Swift FAIL / Kotlin FAIL / Differential PASS。
 
-Cは両実装の一致だけでは共通の誤りを検出できないことを実証します。コピーした隔離ソースを変更して再ビルドし、通常のソースには変更を加えません。コンパイル失敗はMutation検出成功として扱いません。
+D/E: 片方の実装だけRefreshUnavailableでClearCredentialsを返す → その言語のContract FAIL / Differential FAIL。
+
+F: 両実装のRefreshUnavailableでClearCredentialsを返す → Swift FAIL / Kotlin FAIL / Differential PASS。
+
+CとFは両実装の一致だけでは共通の誤りを検出できないことを実証します。コピーした隔離ソースを変更して再ビルドし、通常のソースには変更を加えません。コンパイル失敗はMutation検出成功として扱いません。
 
 ## 自律仕様変更
 
@@ -100,7 +106,7 @@ Swift/Kotlin担当の独立性は別コンテキストと指示で確保しま�
 | 受け入れ項目 | 記録 |
 |---|---|
 | SwiftPM / Gradle build・unit test | [v1ローカル](docs/experiments/v1-evidence.md)、[v2ローカル](docs/experiments/v2-evidence.md)、[最終基盤](docs/experiments/final-hardened-evidence.md) |
-| 全781シナリオ、両ContractとDifferential | 両版の実測ログにPASSとシナリオ数を記録 |
+| 全シナリオ（v4まで781、v5は1,555）、両ContractとDifferential | 各版の実測ログにPASSとシナリオ数を記録 |
 | Mutation A/B/C | 両版で期待行列を実測。CはContract FAIL/FAIL、Differential PASS |
 | hosted CI | [v1成功Run](https://github.com/ohioshirt/native-contract-poc/actions/runs/37883044062)、[実Artifact証拠](docs/experiments/v1-ci-evidence.md)。[v2成功Run](https://github.com/ohioshirt/native-contract-poc/actions/runs/37883776577)、[実Artifact証拠](docs/experiments/v2-ci-evidence.md)。現行mainの結果は上記workflow/badge参照 |
 | 仕様変更自動追従 | [Phase6の変更・比較記録](docs/experiments/change-comparison.md) |
@@ -140,7 +146,7 @@ v3受け入れ時の振る舞い基準は`contract/specification.json`です。�
 
 IDは一つの論理session history内の番号です。別sessionへ同じ番号が発行されることは許容されます。応答を発行元のhistoryへルーティングすること、同じsessionへの呼び出しを直列化することが前提です。Swiftのsession値をcopy/restoreして古いhistoryへ戻すことは、この前提での同じsession継続とは扱いません。IDは認証証明や秘密情報ではありません。
 
-v3ではRefreshing中のLogoutを無視しました。現行v4は相関を無効化しますが、実際の通信キャンセルは行いません。実際の通信、資格情報置換、同時呼び出しの線形化可能性、活性は対象外です。Async TLCはCURRENT/STALEとpendingを抽象化し、IDの新鮮性・正しいルーティングを仮定するため、numeric allocatorやnative implementationのrefinement proofではありません。
+v3ではRefreshing中のLogoutを無視しました。v4以降は相関を無効化しますが、実際の通信キャンセルは行いません。実際の通信、資格情報置換、同時呼び出しの線形化可能性、活性は対象外です。Async TLCはCURRENT/STALEとpendingを抽象化し、IDの新鮮性・正しいルーティングを仮定するため、numeric allocatorやnative implementationのrefinement proofではありません。
 
 ## 次のステップ
 

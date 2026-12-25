@@ -33,6 +33,20 @@ final class ManagedHistoryRunnerTests: XCTestCase {
         XCTAssertTrue(final["rejection"] is NSNull)
     }
 
+    // Mapping both failures to one managed event would give both final states the same value.
+    func testRunnerForwardsRejectedAndUnavailableAsSeparateEvents() async throws {
+        for (event, state) in [("RefreshRejected", "Unauthenticated"), ("RefreshUnavailable", "Authenticated")] {
+            let input = #"{"version":1,"scenarios":[{"id":"failure","seed":0,"owners":[{"id":"A","nextRequestId":1}],"concurrentPhases":[],"operations":[{"id":"login","owner":"A","kind":"handle","phase":0,"after":[],"event":{"event":"LoginSucceeded"}},{"id":"issue","owner":"A","kind":"handle","phase":1,"after":[],"event":{"event":"TokenExpired"}},{"id":"fail","owner":"A","kind":"handle","phase":2,"after":["issue"],"event":{"event":"\#(event)","tokenRef":{"operationId":"issue","effectIndex":0}}}]}]}"#
+            let output = try await ManagedHistoryProcessor.process(Data(input.utf8))
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: output) as? [String: Any])
+            let rows = try XCTUnwrap((root["histories"] as? [[String: Any]])?.first?["operations"] as? [[String: Any]])
+            let row = try XCTUnwrap(rows.first { $0["id"] as? String == "fail" })
+            XCTAssertEqual((row["event"] as? [String: Any])?["event"] as? String, event)
+            let snapshot = try XCTUnwrap((row["result"] as? [String: Any])?["snapshot"] as? [String: Any])
+            XCTAssertEqual(snapshot["state"] as? String, state, event)
+        }
+    }
+
     // Scheduling may serialize short calls. The runner returns an observed overlap trial
     // or the final complete trial; the independent gate rejects insufficient overlap.
     func testConcurrentPhaseRetainsOneWholeTrialWithOverlapOrExhaustedBudget() async throws {

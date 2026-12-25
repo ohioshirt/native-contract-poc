@@ -18,7 +18,8 @@ public final class RefreshRequest: Sendable {
 }
 public enum ManagedEvent: Sendable {
     case loginSucceeded, logout, tokenExpired
-    case refreshSucceeded(RefreshRequest), refreshFailed(RefreshRequest)
+    case refreshSucceeded(RefreshRequest)
+    case refreshRejected(RefreshRequest), refreshUnavailable(RefreshRequest)
 }
 public enum ManagedEffect: Sendable {
     case clearCredentials, requestTokenRefresh(RefreshRequest)
@@ -38,11 +39,11 @@ public struct ManagedResult: Sendable {
 }
 ```
 
-Kotlin package `nativecontract.async`: `class ManagedAsyncSession(nextRequestId: Long = 1)` with `fun handle(event: ManagedEvent): ManagedResult` and `fun snapshot(): ManagedSnapshot`. `RefreshRequest` is final with read-only `val requestId: Long`, no externally callable constructor/copy/owner or serialization. `ManagedEvent` is a sealed interface with objects `LoginSucceeded`, `Logout`, `TokenExpired`, and classes `RefreshSucceeded(val request: RefreshRequest)`, `RefreshFailed(val request: RefreshRequest)`. `ManagedEffect` is a sealed interface with object `ClearCredentials` and class `RequestTokenRefresh(val request: RefreshRequest)`. `ManagedRejection` is an enum `ForeignRequest, RequestIdExhausted`. `ManagedSnapshot` exposes read-only `state` (existing AsyncState), `pendingRequestId: Long?`, `nextRequestId: Long?`. `ManagedResult` exposes read-only `snapshot`, `effects: List<ManagedEffect>`, `rejection: ManagedRejection?`. Every result's effects collection is detached and unmodifiable, including mutable-list casts. Owned low-level session and reference owner are private.
+Kotlin package `nativecontract.async`: `class ManagedAsyncSession(nextRequestId: Long = 1)` with `fun handle(event: ManagedEvent): ManagedResult` and `fun snapshot(): ManagedSnapshot`. `RefreshRequest` is final with read-only `val requestId: Long`, no externally callable constructor/copy/owner or serialization. `ManagedEvent` is a sealed interface with objects `LoginSucceeded`, `Logout`, `TokenExpired`, and classes `RefreshSucceeded(val request: RefreshRequest)`, `RefreshRejected(val request: RefreshRequest)`, `RefreshUnavailable(val request: RefreshRequest)`. `ManagedEffect` is a sealed interface with object `ClearCredentials` and class `RequestTokenRefresh(val request: RefreshRequest)`. `ManagedRejection` is an enum `ForeignRequest, RequestIdExhausted`. `ManagedSnapshot` exposes read-only `state` (existing AsyncState), `pendingRequestId: Long?`, `nextRequestId: Long?`. `ManagedResult` exposes read-only `snapshot`, `effects: List<ManagedEffect>`, `rejection: ManagedRejection?`. Every result's effects collection is detached and unmodifiable, including mutable-list casts. Owned low-level session and reference owner are private.
 
 ## Stable owner mutation anchors
 
-Each implementation handles both response kinds through one common owner guard, with exactly one occurrence of the following line in `ManagedAsyncSession.swift` / `ManagedAsyncSession.kt`. Private/internal helper names are otherwise unrestricted; the request method must compare retained reference identity.
+Each implementation handles all three response kinds through one common owner guard, with exactly one occurrence of the following line in `ManagedAsyncSession.swift` / `ManagedAsyncSession.kt`. Private/internal helper names are otherwise unrestricted; the request method must compare retained reference identity.
 
 Swift original: `if !request.belongs(to: owner) {`
 Swift replacement: `if false { // MUTANT: owner guard removed`

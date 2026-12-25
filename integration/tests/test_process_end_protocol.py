@@ -310,6 +310,7 @@ class StableAuditRetryWindowTests(unittest.TestCase):
             process_artifact_directory=ROOT / "reports/standalone/process-end-retry-test",
             deadline=100.0,
         )
+        bridge.ios_container_by_process["attempt-01/APP-01/p1"] = ROOT
         with patch("integration.controller.time.monotonic", side_effect=clock), patch(
             "integration.controller.time.sleep", side_effect=sleep
         ), patch("integration.controller.read_live_native_events", side_effect=malformed):

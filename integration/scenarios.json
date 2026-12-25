@@ -1470,7 +1470,7 @@
             "command": "Deliver(current,serverError)",
             "outcome": "failure",
             "failureCode": "server",
-            "invariant": "I8"
+            "invariant": "I10"
           },
           "requiredServerEvents": [
             "http500",
@@ -1485,17 +1485,19 @@
           ],
           "expectedFinal": {
             "store": {
-              "kind": "Absent"
+              "kind": "Present",
+              "account": "A",
+              "version": 0
             },
             "view": {
-              "phase": "SignedOut",
-              "account": null
+              "phase": "SignedIn",
+              "account": "A"
             }
           },
           "renderExpectations": {
             "APP-13-final-view": {
-              "phase": "SignedOut",
-              "account": null
+              "phase": "SignedIn",
+              "account": "A"
             }
           },
           "requiredControllerEvents": [
@@ -1520,7 +1522,7 @@
             "command": "Deliver(current,malformed)",
             "outcome": "failure",
             "failureCode": "malformed",
-            "invariant": "I8"
+            "invariant": "I10"
           },
           "requiredServerEvents": [
             "malformed",
@@ -1535,17 +1537,19 @@
           ],
           "expectedFinal": {
             "store": {
-              "kind": "Absent"
+              "kind": "Present",
+              "account": "A",
+              "version": 0
             },
             "view": {
-              "phase": "SignedOut",
-              "account": null
+              "phase": "SignedIn",
+              "account": "A"
             }
           },
           "renderExpectations": {
             "APP-13-final-view": {
-              "phase": "SignedOut",
-              "account": null
+              "phase": "SignedIn",
+              "account": "A"
             }
           },
           "requiredControllerEvents": [
@@ -1570,7 +1574,7 @@
             "command": "Deliver(current,disconnected)",
             "outcome": "failure",
             "failureCode": "disconnected",
-            "invariant": "I8"
+            "invariant": "I10"
           },
           "requiredServerEvents": [
             "disconnected"
@@ -1584,17 +1588,19 @@
           ],
           "expectedFinal": {
             "store": {
-              "kind": "Absent"
+              "kind": "Present",
+              "account": "A",
+              "version": 0
             },
             "view": {
-              "phase": "SignedOut",
-              "account": null
+              "phase": "SignedIn",
+              "account": "A"
             }
           },
           "renderExpectations": {
             "APP-13-final-view": {
-              "phase": "SignedOut",
-              "account": null
+              "phase": "SignedIn",
+              "account": "A"
             }
           },
           "requiredControllerEvents": [
@@ -1619,7 +1625,7 @@
             "command": "Deliver(current,correlationMismatch)",
             "outcome": "failure",
             "failureCode": "wrongCorrelation",
-            "invariant": "I8"
+            "invariant": "I10"
           },
           "requiredServerEvents": [
             "requestHeld",
@@ -1630,6 +1636,110 @@
           "receiptExpectations": [
             {
               "command": "Deliver(current,correlationMismatch)",
+              "status": "Completed",
+              "invariant": "I8"
+            }
+          ],
+          "expectedFinal": {
+            "store": {
+              "kind": "Present",
+              "account": "A",
+              "version": 0
+            },
+            "view": {
+              "phase": "SignedIn",
+              "account": "A"
+            }
+          },
+          "renderExpectations": {
+            "APP-13-final-view": {
+              "phase": "SignedIn",
+              "account": "A"
+            }
+          },
+          "requiredControllerEvents": [
+            "receiptObserved",
+            "probeCaptured",
+            "completionProcessedObserved",
+            "releaseRequested",
+            "releaseAccepted",
+            "wrongCorrelation",
+            "responseWritten"
+          ]
+        },
+        {
+          "id": "timeout-current",
+          "outcome": "timeout",
+          "refreshTimeoutMillis": 5000,
+          "commands": [
+            "Bootstrap",
+            "Login(A)",
+            "Expire",
+            "Deliver(current,timeout)"
+          ],
+          "expectedTransport": {
+            "command": "Deliver(current,timeout)",
+            "outcome": "failure",
+            "failureCode": "timeout",
+            "invariant": "I10"
+          },
+          "requiredServerEvents": [
+            "requestHeld"
+          ],
+          "receiptExpectations": [
+            {
+              "command": "Deliver(current,timeout)",
+              "status": "Completed",
+              "invariant": "I8"
+            }
+          ],
+          "expectedFinal": {
+            "store": {
+              "kind": "Present",
+              "account": "A",
+              "version": 0
+            },
+            "view": {
+              "phase": "SignedIn",
+              "account": "A"
+            }
+          },
+          "renderExpectations": {
+            "APP-13-final-view": {
+              "phase": "SignedIn",
+              "account": "A"
+            }
+          },
+          "requiredControllerEvents": [
+            "receiptObserved",
+            "probeCaptured",
+            "completionProcessedObserved",
+            "requestHeld"
+          ]
+        },
+        {
+          "id": "rejected-current",
+          "outcome": "failure",
+          "commands": [
+            "Bootstrap",
+            "Login(A)",
+            "Expire",
+            "Deliver(current,failure)"
+          ],
+          "expectedTransport": {
+            "command": "Deliver(current,failure)",
+            "outcome": "failure",
+            "failureCode": "rejected",
+            "invariant": "I8"
+          },
+          "requiredServerEvents": [
+            "requestHeld",
+            "releaseAccepted",
+            "responseWritten"
+          ],
+          "receiptExpectations": [
+            {
+              "command": "Deliver(current,failure)",
               "status": "Completed",
               "invariant": "I8"
             }
@@ -1655,9 +1765,14 @@
             "completionProcessedObserved",
             "releaseRequested",
             "releaseAccepted",
-            "wrongCorrelation",
             "responseWritten"
-          ]
+          ],
+          "probeExpectationInvariants": {
+            "APP-13-final-probe": "I8"
+          },
+          "renderExpectationInvariants": {
+            "APP-13-final-view": "I8"
+          }
         },
         {
           "id": "wrong-correlation-after-login-b",
@@ -1787,10 +1902,10 @@
         "completionProcessedObserved"
       ],
       "probeExpectationInvariants": {
-        "APP-13-final-probe": "I8"
+        "APP-13-final-probe": "I10"
       },
       "renderExpectationInvariants": {
-        "APP-13-final-view": "I8"
+        "APP-13-final-view": "I10"
       },
       "cancelMode": "disabled",
       "requiredDelivery": {
@@ -1864,6 +1979,231 @@
         "slotId": "slot-A1",
         "outcome": "success"
       }
+    },
+    {
+      "id": "APP-15",
+      "platforms": [
+        "ios",
+        "android"
+      ],
+      "launches": [
+        {
+          "ordinal": 1,
+          "commands": [
+            "Bootstrap",
+            "Login(A)",
+            "Expire",
+            "Deliver(current,disconnected)",
+            "Expire",
+            "Deliver(current,success)"
+          ]
+        }
+      ],
+      "requiredServerEvents": [
+        "requestHeld",
+        "releaseAccepted",
+        "disconnected",
+        "responseWritten"
+      ],
+      "requiredControllerEvents": [
+        "receiptObserved",
+        "probeCaptured",
+        "completionProcessedObserved",
+        "releaseRequested",
+        "releaseAccepted",
+        "disconnected",
+        "responseWritten"
+      ],
+      "requiredProbes": [
+        "APP-15-final-probe"
+      ],
+      "requiredRenderedViews": [
+        "APP-15-final-view"
+      ],
+      "expectedIssuance": [
+        {
+          "requestId": 1,
+          "slotId": "slot-A1"
+        },
+        {
+          "requestId": 2,
+          "slotId": "slot-A2"
+        }
+      ],
+      "requiredServerRequestCount": 2,
+      "expectedDeliveries": [
+        {
+          "slotId": "slot-A1",
+          "outcome": "failure"
+        },
+        {
+          "slotId": "slot-A2",
+          "outcome": "success"
+        }
+      ],
+      "receiptExpectations": [
+        {
+          "command": "Deliver(current,disconnected)",
+          "status": "Completed",
+          "invariant": "I8"
+        },
+        {
+          "command": "Deliver(current,success)",
+          "status": "Completed",
+          "invariant": "I2"
+        }
+      ],
+      "expectedTransport": {
+        "command": "Deliver(current,disconnected)",
+        "outcome": "failure",
+        "failureCode": "disconnected",
+        "invariant": "I10"
+      },
+      "probeExpectations": {
+        "APP-15-final-probe": {
+          "kind": "Present",
+          "account": "A",
+          "version": 1
+        }
+      },
+      "renderExpectations": {
+        "APP-15-final-view": {
+          "phase": "SignedIn",
+          "account": "A"
+        }
+      },
+      "expectedFinal": {
+        "store": {
+          "kind": "Present",
+          "account": "A",
+          "version": 1
+        },
+        "view": {
+          "phase": "SignedIn",
+          "account": "A"
+        }
+      },
+      "probeExpectationInvariants": {
+        "APP-15-final-probe": "I10"
+      },
+      "renderExpectationInvariants": {
+        "APP-15-final-view": "I10"
+      },
+      "cancelMode": "disabled"
+    },
+    {
+      "id": "APP-16",
+      "platforms": [
+        "ios",
+        "android"
+      ],
+      "launches": [
+        {
+          "ordinal": 1,
+          "commands": [
+            "Bootstrap",
+            "Login(A)",
+            "Expire",
+            "Deliver(current,serverError)",
+            "Expire",
+            "Deliver(replay,serverError)"
+          ]
+        }
+      ],
+      "controls": [
+        "replayLastCompletion"
+      ],
+      "replayCount": 1,
+      "requiredServerEvents": [
+        "requestHeld",
+        "releaseAccepted",
+        "http500",
+        "responseWritten"
+      ],
+      "requiredControllerEvents": [
+        "receiptObserved",
+        "probeCaptured",
+        "completionProcessedObserved",
+        "releaseRequested",
+        "releaseAccepted",
+        "responseWritten"
+      ],
+      "requiredProbes": [
+        "APP-16-final-probe"
+      ],
+      "requiredRenderedViews": [
+        "APP-16-final-view"
+      ],
+      "expectedIssuance": [
+        {
+          "requestId": 1,
+          "slotId": "slot-A1"
+        },
+        {
+          "requestId": 2,
+          "slotId": "slot-A2"
+        }
+      ],
+      "requiredServerRequestCount": 2,
+      "expectedDeliveries": [
+        {
+          "slotId": "slot-A1",
+          "outcome": "failure"
+        },
+        {
+          "slotId": "slot-A1",
+          "outcome": "failure"
+        }
+      ],
+      "receiptExpectations": [
+        {
+          "command": "Deliver(current,serverError)",
+          "status": "Completed",
+          "invariant": "I8"
+        },
+        {
+          "command": "Deliver(replay,serverError)",
+          "status": "IgnoredStale",
+          "invariant": "I7"
+        }
+      ],
+      "expectedTransport": {
+        "command": "Deliver(current,serverError)",
+        "outcome": "failure",
+        "failureCode": "server",
+        "invariant": "I10"
+      },
+      "probeExpectations": {
+        "APP-16-final-probe": {
+          "kind": "Present",
+          "account": "A",
+          "version": 0
+        }
+      },
+      "renderExpectations": {
+        "APP-16-final-view": {
+          "phase": "Refreshing",
+          "account": "A"
+        }
+      },
+      "expectedFinal": {
+        "store": {
+          "kind": "Present",
+          "account": "A",
+          "version": 0
+        },
+        "view": {
+          "phase": "Refreshing",
+          "account": "A"
+        }
+      },
+      "probeExpectationInvariants": {
+        "APP-16-final-probe": "I7"
+      },
+      "renderExpectationInvariants": {
+        "APP-16-final-view": "I7"
+      },
+      "cancelMode": "disabled"
     }
   ]
 }

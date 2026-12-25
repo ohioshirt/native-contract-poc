@@ -52,7 +52,9 @@ object RefreshWire {
         return body
     }
 
+    /** Applies the frozen failure order to one complete response. */
     fun parseResponse(body: ByteArray, statusCode: Int, expectedRunId: String, slot: RefreshSlot): RefreshOutcome {
+        if (statusCode in 500..599) return RefreshOutcome.Failure("server")
         if (body.size > MAXIMUM_BODY_BYTES) return RefreshOutcome.Failure("malformed")
         val fields = try {
             Json.parse(String(body, Charsets.UTF_8)) as? Map<*, *>
@@ -62,22 +64,21 @@ object RefreshWire {
         val runId = fields["runId"] as? String
         val requestTag = fields["requestTag"] as? String
         val outcome = fields["outcome"] as? String
-        if (fields["version"] != 1L || runId == null || requestTag == null || outcome == null) {
+        val payloadKey = when (outcome) {
+            "success" -> "credential"
+            "failure" -> "failure"
+            else -> null
+        }
+        if (fields["version"] != 1L || runId == null || requestTag == null || payloadKey == null ||
+            fields.keys != setOf("version", "runId", "requestTag", "outcome", payloadKey)
+        ) {
             return RefreshOutcome.Failure("malformed")
         }
         if (runId != expectedRunId || requestTag != slot.wireTag) return RefreshOutcome.Failure("wrongCorrelation")
 
-        if (statusCode == 401 || statusCode == 500) {
-            val code = fields["failure"] as? String
-            val valid = fields.keys == setOf("version", "runId", "requestTag", "outcome", "failure") &&
-                outcome == "failure" &&
-                ((statusCode == 401 && code == "rejected") || (statusCode == 500 && code == "server"))
-            return if (valid) RefreshOutcome.Failure(code) else RefreshOutcome.Failure("malformed")
-        }
+        if (statusCode == 401 && fields["failure"] == "rejected") return RefreshOutcome.Failure("rejected")
         val credentialFields = fields["credential"] as? Map<*, *>
-        if (statusCode != 200 || outcome != "success" ||
-            fields.keys != setOf("version", "runId", "requestTag", "outcome", "credential") ||
-            credentialFields == null ||
+        if (statusCode != 200 || credentialFields == null ||
             credentialFields.keys != setOf("account", "version", "accessToken", "refreshToken") ||
             slot.seedVersion == Long.MAX_VALUE
         ) {

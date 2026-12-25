@@ -19,7 +19,8 @@ public final class RefreshRequest: Sendable {
 
 public enum ManagedEvent: Sendable {
     case loginSucceeded, logout, tokenExpired
-    case refreshSucceeded(RefreshRequest), refreshFailed(RefreshRequest)
+    case refreshSucceeded(RefreshRequest)
+    case refreshRejected(RefreshRequest), refreshUnavailable(RefreshRequest)
 }
 
 public enum ManagedEffect: Sendable {
@@ -63,13 +64,14 @@ public actor ManagedAsyncSession {
         case .loginSucceeded: lowLevelEvent = .loginSucceeded
         case .logout: lowLevelEvent = .logout
         case .tokenExpired: lowLevelEvent = .tokenExpired
-        case .refreshSucceeded(let request), .refreshFailed(let request):
+        case .refreshSucceeded(let request), .refreshRejected(let request), .refreshUnavailable(let request):
             if !request.belongs(to: owner) {
                 return ManagedResult(snapshot: snapshot(), effects: [], rejection: .foreignRequest)
             }
             switch event {
             case .refreshSucceeded: lowLevelEvent = .refreshSucceeded(requestId: request.requestId)
-            case .refreshFailed: lowLevelEvent = .refreshFailed(requestId: request.requestId)
+            case .refreshRejected: lowLevelEvent = .refreshRejected(requestId: request.requestId)
+            case .refreshUnavailable: lowLevelEvent = .refreshUnavailable(requestId: request.requestId)
             default: preconditionFailure("response switch invariant")
             }
         }

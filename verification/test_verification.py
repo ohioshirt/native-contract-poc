@@ -22,10 +22,10 @@ class ContractTests(unittest.TestCase):
         self.spec = json.loads((ROOT / "contract/specification.json").read_text())
         self.schema = json.loads((ROOT / "contract/schema.json").read_text())
 
-    def test_valid_contract_is_total_and_domain_is_15(self):
+    def test_valid_contract_is_total_and_domain_is_18(self):
         machine = contract.validate(self.spec, self.schema)
-        self.assertEqual(len(machine), 15)
-        self.assertEqual(len(list(contract.scenarios(self.spec))), 781)
+        self.assertEqual(len(machine), 18)
+        self.assertEqual(len(list(contract.scenarios(self.spec))), 1555)
 
     def test_schema_rejects_wrong_top_level_type(self):
         bad = copy.deepcopy(self.spec)
@@ -254,6 +254,9 @@ class CliTests(unittest.TestCase):
     def test_mutation_matrix_patch_sites_are_unique(self):
         matrix = json.loads((ROOT / "verification/mutation-matrix.json").read_text())
         self.assertEqual([case["expected"] for case in matrix["cases"]], [
+            {"swift": "FAIL", "kotlin": "PASS", "differential": "FAIL"},
+            {"swift": "PASS", "kotlin": "FAIL", "differential": "FAIL"},
+            {"swift": "FAIL", "kotlin": "FAIL", "differential": "PASS"},
             {"swift": "FAIL", "kotlin": "PASS", "differential": "FAIL"},
             {"swift": "PASS", "kotlin": "FAIL", "differential": "FAIL"},
             {"swift": "FAIL", "kotlin": "FAIL", "differential": "PASS"},

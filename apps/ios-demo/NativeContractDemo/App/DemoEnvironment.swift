@@ -6,6 +6,7 @@ struct DemoLaunchParameters {
     let runId: String
     let baseURL: URL
     let cancelTransportOnCancelRefresh: Bool
+    let refreshTimeoutMillis: Int
     let armPoint: HookPoint?
 #if DEBUG
     let armTarget: HookTarget?
@@ -57,6 +58,15 @@ struct DemoLaunchParameters {
         guard cancelMode == "enabled" || cancelMode == "disabled" else {
             throw DemoLaunchError.invalidArguments
         }
+        let refreshTimeoutMillis: Int
+        if let rawTimeout = values["--refresh-timeout-millis"] {
+            guard let timeout = Int(rawTimeout), (1...60_000).contains(timeout), String(timeout) == rawTimeout else {
+                throw DemoLaunchError.invalidArguments
+            }
+            refreshTimeoutMillis = timeout
+        } else {
+            refreshTimeoutMillis = URLSessionRefreshTransport.defaultTimeoutMillis
+        }
 
         let armPoint: HookPoint?
 #if DEBUG
@@ -105,6 +115,7 @@ struct DemoLaunchParameters {
             runId: runId,
             baseURL: baseURL,
             cancelTransportOnCancelRefresh: cancelMode == "enabled",
+            refreshTimeoutMillis: refreshTimeoutMillis,
             armPoint: armPoint,
             armTarget: armTarget,
             storeFault: storeFault,
@@ -116,6 +127,7 @@ struct DemoLaunchParameters {
             runId: runId,
             baseURL: baseURL,
             cancelTransportOnCancelRefresh: cancelMode == "enabled",
+            refreshTimeoutMillis: refreshTimeoutMillis,
             armPoint: nil,
             service: service
         )
@@ -181,6 +193,7 @@ final class DemoEnvironment: ObservableObject {
         let transport = URLSessionRefreshTransport(
             baseURL: launch.baseURL,
             runId: launch.runId,
+            timeoutMillis: launch.refreshTimeoutMillis,
             onCompletionCaptured: { ingress.capture($0) }
         )
         let coordinator = SessionCoordinator(
@@ -218,7 +231,11 @@ final class DemoEnvironment: ObservableObject {
         let coordinator = SessionCoordinator(
             process: launch.process,
             store: store,
-            transport: URLSessionRefreshTransport(baseURL: launch.baseURL, runId: launch.runId),
+            transport: URLSessionRefreshTransport(
+                baseURL: launch.baseURL,
+                runId: launch.runId,
+                timeoutMillis: launch.refreshTimeoutMillis
+            ),
             publisher: viewModel,
             hooks: NoopScenarioHooks(),
             audit: NoopAuditRecorder(),

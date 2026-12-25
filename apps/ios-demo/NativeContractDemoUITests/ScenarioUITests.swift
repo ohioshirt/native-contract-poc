@@ -33,6 +33,20 @@ private func storeFaultAppliesToCommand(
         (fault.hasPrefix("clear") && isLogoutCommand(command))
 }
 
+/// The server never answers this delivery; the app's own timeout completes it, possibly
+/// before the harness has observed the preceding Expire.
+private func isClientTimeoutDelivery(_ command: String) -> Bool {
+    command.hasPrefix("Deliver(") && command.hasSuffix(",timeout)")
+}
+
+/// `latestID` is the highest command that may already exist when `expectedID` is observed.
+private func hasReached(_ expectedID: Int64, latestID: Int64, current: Int64, _ observation: String) throws -> Bool {
+    if current > latestID {
+        throw ScenarioHarnessError.invalid("unexpected intervening \(observation) \(current); expected \(expectedID)")
+    }
+    return current >= expectedID
+}
+
 private struct CommandLabels {
     let lastCompletedCommandID: Int64
     let lastCommandStatus: String
@@ -133,6 +147,7 @@ private struct ScenarioLaunchConfiguration {
     let armPoint: String?
     let armTarget: String?
     let storeFault: String?
+    let refreshTimeoutMillis: Int?
     let scenarioInventoryPath: String
     let scenarioInventorySHA256: String
     let controlInventoryPath: String
@@ -185,6 +200,14 @@ private struct ScenarioLaunchConfiguration {
         armPoint = optional("NATIVE_CONTRACT_ARM_POINT")
         armTarget = optional("NATIVE_CONTRACT_ARM_TARGET")
         storeFault = optional("NATIVE_CONTRACT_STORE_FAULT")
+        if let value = environment["NATIVE_CONTRACT_REFRESH_TIMEOUT_MILLIS"] {
+            guard let millis = Int(value), (1...60_000).contains(millis), String(millis) == value else {
+                throw ScenarioHarnessError.invalid("refresh timeout must be an integer from 1 to 60000")
+            }
+            refreshTimeoutMillis = millis
+        } else {
+            refreshTimeoutMillis = nil
+        }
 
         let label = "[A-Za-z0-9_-]{1,64}"
         guard scenarioID.range(of: "^\(label)$", options: .regularExpression) != nil,
@@ -228,6 +251,7 @@ private struct ScenarioLaunchConfiguration {
         if let armPoint { arguments += ["--arm", armPoint] }
         if let armTarget { arguments += ["--arm-target", armTarget] }
         if let storeFault { arguments += ["--store-fault", storeFault] }
+        if let refreshTimeoutMillis { arguments += ["--refresh-timeout-millis", String(refreshTimeoutMillis)] }
         return arguments
     }
 
@@ -317,6 +341,9 @@ private struct SelectedScenario {
         }
         guard cancelMode == configuration.cancelMode else {
             throw ScenarioHarnessError.invalid("launch cancelMode disagrees with the hashed inventory")
+        }
+        guard (selected["refreshTimeoutMillis"] ?? base["refreshTimeoutMillis"]) as? Int == configuration.refreshTimeoutMillis else {
+            throw ScenarioHarnessError.invalid("refresh timeout disagrees with the hashed inventory")
         }
         let actions = (selected["controlActions"] as? [[String: Any]])
             ?? (base["controlActions"] as? [[String: Any]]) ?? []
@@ -603,6 +630,11 @@ final class ScenarioUITests: XCTestCase {
             let expectedID = previousID + 1
             let isDelivery = command.hasPrefix("Deliver(")
             let replayDelivery = command.hasPrefix("Deliver(replay,")
+            let nextCommand = scenario.commands.dropFirst(index + 1).first
+            let latestID = nextCommand.map(isClientTimeoutDelivery) == true ? expectedID + 1 : expectedID
+            let waitLimit = isClientTimeoutDelivery(command)
+                ? max(actionTimeout, Double(configuration.refreshTimeoutMillis ?? 0) / 1_000 + 15)
+                : actionTimeout
             var replayActionID: Int64?
             let targetedFault = scenario.controlActions.first {
                 $0["action"] as? String == "injectStoreFault" && $0["command"] as? String == command
@@ -707,7 +739,7 @@ final class ScenarioUITests: XCTestCase {
             } else if !replayDelivery {
                 try tapCommand(command, in: app)
             }
-            try waitForEnqueued(expectedID: expectedID, in: app)
+            try waitForEnqueued(expectedID: expectedID, latestID: latestID, timeout: waitLimit, in: app)
             if replayDelivery {
                 guard let replayActionID, try currentCommandLabels(in: app).hasEnqueued(expectedID) else {
                     throw ScenarioHarnessError.invalid("replay action lacks its actual enqueued command identity")
@@ -763,7 +795,7 @@ final class ScenarioUITests: XCTestCase {
                 )
             }
 
-            lastCommandID = try waitForReceipt(expectedID: expectedID, previousID: previousID, in: app)
+            lastCommandID = try waitForReceipt(expectedID: expectedID, latestID: latestID, previousID: previousID, timeout: waitLimit, in: app)
             processedCommandIDs[command] = lastCommandID
             completedCommands.insert(command)
             _ = attachRedactedUIEvidence(app, name: "command-\(index + 1)-\(safeName(command))")
@@ -914,9 +946,20 @@ final class ScenarioUITests: XCTestCase {
         XCTAssertEqual(environment["NATIVE_CONTRACT_PROCESS_INSTANCE_ID"], configuration.processInstanceID)
         XCTAssertEqual(environment["NATIVE_CONTRACT_SCENARIO_INVENTORY_SHA256"], configuration.scenarioInventorySHA256)
         XCTAssertEqual(environment["NATIVE_CONTRACT_CONTROL_INVENTORY_SHA256"], configuration.controlInventorySHA256)
+        XCTAssertEqual(environment["NATIVE_CONTRACT_REFRESH_TIMEOUT_MILLIS"], configuration.refreshTimeoutMillis.map(String.init))
     }
 
-    func testRunnerRequiresSupportedCancellationMode() {
+    func testClientTimeoutMayCompleteBeforeTheHarnessObservesExpire() throws {
+        XCTAssertTrue(isClientTimeoutDelivery("Deliver(current,timeout)"))
+        XCTAssertFalse(isClientTimeoutDelivery("Deliver(current,disconnected)"))
+        XCTAssertFalse(try hasReached(3, latestID: 4, current: 2, "receipt"))
+        XCTAssertTrue(try hasReached(3, latestID: 4, current: 3, "receipt"))
+        XCTAssertTrue(try hasReached(3, latestID: 4, current: 4, "receipt"))
+        XCTAssertThrowsError(try hasReached(3, latestID: 4, current: 5, "receipt"))
+        XCTAssertThrowsError(try hasReached(3, latestID: 3, current: 4, "receipt"))
+    }
+
+    func testRunnerRequiresSupportedCancellationMode() throws {
         var environment = [
             "NATIVE_CONTRACT_SCENARIO_ID": "APP-01",
             "NATIVE_CONTRACT_RUN_ID": "attempt-01",
@@ -936,6 +979,15 @@ final class ScenarioUITests: XCTestCase {
 
         environment["NATIVE_CONTRACT_CANCEL_MODE"] = "disabled"
         XCTAssertNoThrow(try ScenarioLaunchConfiguration(environment: environment))
+        XCTAssertFalse(try ScenarioLaunchConfiguration(environment: environment).appLaunchArguments.contains("--refresh-timeout-millis"))
+
+        environment["NATIVE_CONTRACT_REFRESH_TIMEOUT_MILLIS"] = "5000"
+        let arguments = try ScenarioLaunchConfiguration(environment: environment).appLaunchArguments
+        XCTAssertEqual(Array(arguments.suffix(2)), ["--refresh-timeout-millis", "5000"])
+        for invalid in ["", "0", "60001", "5s", "+5", "05"] {
+            environment["NATIVE_CONTRACT_REFRESH_TIMEOUT_MILLIS"] = invalid
+            XCTAssertThrowsError(try ScenarioLaunchConfiguration(environment: environment), invalid)
+        }
     }
 
     private func tapCommand(_ command: String, in app: XCUIApplication) throws {
@@ -964,19 +1016,23 @@ final class ScenarioUITests: XCTestCase {
         button.tap()
     }
 
-    private func waitForReceipt(expectedID: Int64, previousID: Int64?, in app: XCUIApplication) throws -> Int64 {
-        let deadline = Date().addingTimeInterval(actionTimeout)
+    private func waitForReceipt(
+        expectedID: Int64,
+        latestID: Int64? = nil,
+        previousID: Int64?,
+        timeout: TimeInterval? = nil,
+        in app: XCUIApplication
+    ) throws -> Int64 {
+        let deadline = Date().addingTimeInterval(timeout ?? actionTimeout)
         while Date() < deadline {
             let labels = try? currentCommandLabels(in: app)
             if let labels {
                 let current = labels.lastCompletedCommandID
-                if current > expectedID {
-                    throw ScenarioHarnessError.invalid("unexpected intervening receipt \(current); expected \(expectedID)")
-                }
+                let reached = try hasReached(expectedID, latestID: latestID ?? expectedID, current: current, "receipt")
                 let terminal = labels.lastCommandStatus
-                if current == expectedID, current != previousID,
+                if reached, current != previousID,
                    !["Pending", "Running", "Queued"].contains(terminal) {
-                    return current
+                    return expectedID
                 }
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
@@ -984,15 +1040,17 @@ final class ScenarioUITests: XCTestCase {
         throw ScenarioHarnessError.missing("terminal receipt for command \(expectedID)")
     }
 
-    private func waitForEnqueued(expectedID: Int64, in app: XCUIApplication) throws {
-        let deadline = Date().addingTimeInterval(actionTimeout)
+    private func waitForEnqueued(
+        expectedID: Int64,
+        latestID: Int64? = nil,
+        timeout: TimeInterval? = nil,
+        in app: XCUIApplication
+    ) throws {
+        let deadline = Date().addingTimeInterval(timeout ?? actionTimeout)
         while Date() < deadline {
             if let labels = try? currentCommandLabels(in: app) {
                 let current = labels.lastEnqueuedCommandID
-                if current > expectedID {
-                    throw ScenarioHarnessError.invalid("unexpected intervening enqueue \(current); expected \(expectedID)")
-                }
-                if labels.hasEnqueued(expectedID) { return }
+                if try hasReached(expectedID, latestID: latestID ?? expectedID, current: current, "enqueue") { return }
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }

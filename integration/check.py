@@ -55,6 +55,7 @@ def _transport_pair_for_label(label):
         "malformed": ("failure", "malformed"),
         "disconnected": ("failure", "disconnected"),
         "correlationMismatch": ("failure", "wrongCorrelation"),
+        "timeout": ("failure", "timeout"),
     }.get(label)
 
 
@@ -231,6 +232,9 @@ def _normalize_command_roles(scenario, trace):
         if role is not None:
             event["name"] = role
     return normalized
+VALID_INVARIANTS = {f"I{number}" for number in range(1, 11)}
+REFRESH_FAILURES = {"RefreshRejected", "RefreshUnavailable"}
+REFRESH_RESPONSES = {"RefreshSucceeded", *REFRESH_FAILURES}
 SCENARIO_INVENTORY_FIELDS = {
     "id", "platforms", "launches", "commands", "variants", "cancelMode", "controls",
     "requiredServerEvents", "requiredControllerEvents", "requiredProbes",
@@ -242,7 +246,7 @@ SCENARIO_INVENTORY_FIELDS = {
     "requiredStoreFault", "fault", "faultObservation", "probeBeforeRetry", "outcome", "receiptProbeOrder",
     "releaseAfterCommand", "releaseAfterProbes", "hookReleaseAfterCommand",
     "hookReleasePoint", "hookReleaseAfterProbes", "barrier", "queuedOrder",
-    "forbiddenCommands", "effects", "selectedVariantId",
+    "forbiddenCommands", "effects", "selectedVariantId", "refreshTimeoutMillis",
 }
 VARIANT_INVENTORY_FIELDS = {
     "id", "commands", "fault", "faultObservation", "barrier", "queuedOrder",
@@ -251,7 +255,7 @@ VARIANT_INVENTORY_FIELDS = {
     "renderExpectations", "probeExpectationInvariants", "renderExpectationInvariants",
     "receiptProbeOrder", "releaseAfterCommand", "releaseAfterProbes",
     "requiredControllerEvents", "requiredProbes", "requiredRenderedViews",
-    "requiredServerEvents",
+    "requiredServerEvents", "refreshTimeoutMillis",
 }
 CONTROL_INVENTORY_FIELDS = {
     "id", "mutant", "commands", "required", "witnessInvariants", "requiredControllerEvents",
@@ -488,7 +492,7 @@ def _history_error(message, event=None, command_ref=None):
 
 def _shape_errors(contract, scenario, trace, server_events, ui_observations):
     errors = []
-    if not isinstance(contract, dict) or contract.get("version") != 1 or not isinstance(contract.get("invariants"), list):
+    if not isinstance(contract, dict) or contract.get("version") != 1 or not isinstance(contract.get("invariants"), list) or not isinstance(contract.get("refreshFailures"), dict):
         return ["invalid integration contract"]
     if not isinstance(scenario, dict) or not isinstance(scenario.get("id"), str):
         return ["invalid scenario inventory entry"]
@@ -1235,12 +1239,11 @@ def _scenario_inventory_errors(scenario):
         errors.append("a frozen rendered view expectation has invalid fields")
     probe_invariants = scenario.get("probeExpectationInvariants", {})
     render_invariants = scenario.get("renderExpectationInvariants", {})
-    valid_invariants = {"I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9"}
     if (not isinstance(probe_invariants, dict) or set(probe_invariants) != set(required_probes)
-            or any(value not in valid_invariants for value in probe_invariants.values())):
+            or any(value not in VALID_INVARIANTS for value in probe_invariants.values())):
         errors.append("every required storage probe must declare one frozen mismatch invariant")
     if (not isinstance(render_invariants, dict) or set(render_invariants) != set(required_views)
-            or any(value not in valid_invariants for value in render_invariants.values())):
+            or any(value not in VALID_INVARIANTS for value in render_invariants.values())):
         errors.append("every required rendered view must declare one frozen mismatch invariant")
     final = scenario.get("expectedFinal")
     if not isinstance(final, dict) or set(final) != {"store", "view"} or not _store_ok(final.get("store")) or not isinstance(final.get("view"), dict) or set(final["view"]) != {"phase", "account"}:
@@ -1254,7 +1257,7 @@ def _scenario_inventory_errors(scenario):
         not isinstance(item, dict) or set(item) != {"command", "status", "invariant"}
         or not isinstance(item.get("command"), str) or not item["command"]
         or item.get("status") not in {"Completed", "RejectedBusy", "IgnoredStale", "IgnoredForeign", "RejectedExhausted", "FaultLocked"}
-        or item.get("invariant") not in {"I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9"}
+        or item.get("invariant") not in VALID_INVARIANTS
         for item in receipt_expectations
     ):
         errors.append("receiptExpectations must identify a command, status and invariant")
@@ -1265,11 +1268,16 @@ def _scenario_inventory_errors(scenario):
         or expected_transport.get("outcome") not in {"success", "failure"}
         or (expected_transport["outcome"] == "success" and expected_transport.get("failureCode") is not None)
         or (expected_transport["outcome"] == "failure" and expected_transport.get("failureCode") not in {"rejected", "server", "malformed", "disconnected", "wrongCorrelation", "timeout"})
-        or expected_transport.get("invariant") not in {"I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9"}
+        or expected_transport.get("invariant") not in VALID_INVARIANTS - {"I1"}
     ):
         errors.append("expectedTransport must declare one frozen outcome, failure code and invariant")
     elif expected_transport is not None and expected_transport.get("command") not in declared_commands:
         errors.append("expectedTransport command must be present in the frozen command inventory")
+    refresh_timeout = scenario.get("refreshTimeoutMillis")
+    if refresh_timeout is not None and (type(refresh_timeout) is not int or not 1 <= refresh_timeout <= 60_000):
+        errors.append("refreshTimeoutMillis must be an integer from 1 to 60000")
+    if any(command.endswith(",timeout)") for command in declared_commands if isinstance(command, str)) != (refresh_timeout is not None):
+        errors.append("a client-side timeout delivery and refreshTimeoutMillis must be declared together")
     if "CancelRefresh" in declared_commands and scenario.get("cancelMode") == "disabled" and expected_transport is None:
         errors.append("CancelRefresh with physical cancellation disabled must declare its expected transport outcome")
     expected_issuance = scenario.get("expectedIssuance")
@@ -1383,7 +1391,7 @@ def control_inventory_errors(control):
     if not isinstance(control.get("id"), str) or not control["id"]:
         errors.append("control ID must be nonempty")
     witnesses = control.get("witnessInvariants")
-    if not isinstance(witnesses, list) or not witnesses or any(value not in {f"I{i}" for i in range(1, 10)} for value in witnesses) or len(witnesses) != len(set(witnesses)):
+    if not isinstance(witnesses, list) or not witnesses or any(value not in VALID_INVARIANTS for value in witnesses) or len(witnesses) != len(set(witnesses)):
         errors.append("control witnessInvariants must be a unique nonempty invariant list")
     effects = control.get("effects", [])
     actions = control.get("controlActions", [])
@@ -1744,7 +1752,12 @@ def _controller_barrier_issues(scenario, trace, observations):
     return issues
 
 
-def _managed_event_for_command(name):
+def _refresh_failure_event(contract, failure_code):
+    """Return the managed event the frozen classification assigns to one failure code."""
+    return contract["refreshFailures"]["events"].get(failure_code)
+
+
+def _managed_event_for_command(contract, name):
     if name.startswith("Login("):
         return {"event": "LoginSucceeded"}
     if name == "Expire":
@@ -1757,8 +1770,9 @@ def _managed_event_for_command(name):
         outcome = name.rsplit(",", 1)[-1].removesuffix(")")
         if outcome in {"success", "replay"}:
             return {"event": "RefreshSucceeded"}
-        if outcome in {"failure", "serverError", "malformed", "disconnected", "correlationMismatch"}:
-            return {"event": "RefreshFailed"}
+        pair = _transport_pair_for_label(outcome)
+        if pair is not None:
+            return {"event": _refresh_failure_event(contract, pair[1])}
     return None
 
 
@@ -1849,6 +1863,11 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
         received = next(event for event in event_list if event.get("kind") == "transportReceived" and event.get("commandRef") == command["commandRef"])
         if received["outcome"] != expected_transport["outcome"] or received["failureCode"] != expected_transport["failureCode"]:
             issues.append(_issue(expected_transport["invariant"], command["commandRef"], received, {"outcome": expected_transport["outcome"], "failureCode": expected_transport["failureCode"]}, {"outcome": received["outcome"], "failureCode": received["failureCode"]}))
+        if expected_transport["failureCode"] == "timeout" and any(
+            event.get("requestTag") == received["requestTag"] and event.get("kind") in {"releaseAccepted", "responseWritten"}
+            for event in server_events
+        ):
+            issues.append(_history_error("a client-side timeout was recorded for a request that the server answered", received, command["commandRef"]))
     if scenario.get("id") == "APP-11":
         expected_queue = scenario.get("queuedOrder", [])
         queued_set = set(expected_queue)
@@ -1934,7 +1953,7 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
                 current_login.setdefault(pid, {"account": observation["store"].get("account"), "version": observation["store"].get("version"), "commandRef": event["commandRef"]})
             if name.startswith("Deliver("):
                 reduced = managed_by_command.get(key)
-                if reduced and reduced["event"]["event"] in {"RefreshSucceeded", "RefreshFailed"}:
+                if reduced and reduced["event"]["event"] in REFRESH_RESPONSES:
                     if key in stale_commands:
                         before_projection = stale_commands[key]["projection"]
                         if before_projection is not None and _projection(observation["view"]) != before_projection:
@@ -1943,20 +1962,32 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
                             issues.append(_issue("I7", event["commandRef"], event, "stale delivery receipt is ignored", event["status"]))
                     elif event["status"] not in {"Completed", "FaultLocked", "RejectedExhausted"}:
                         issues.append(_issue("I7", event["commandRef"], event, "eligible delivery reports its commit/fault status", event["status"]))
+                    elif event["status"] == "Completed" and observation["managed"]["state"] == "Authenticated":
+                        # The session goes on, so the credential and the signed-in view must still be there.
+                        if observation["store"]["kind"] != "Present":
+                            issues.append(_issue("I10", event["commandRef"], event, "an authenticated session keeps its credential", observation["store"]))
+                        if observation["view"]["phase"] != "SignedIn":
+                            issues.append(_issue("I6", event["commandRef"], event, "a completed delivery of an authenticated session shows SignedIn", observation["view"]))
             last_managed[pid] = observation["managed"]
         elif kind == "managedReduced":
             key = (pid, event["commandRef"]["id"])
             name = inventory[key]
-            expected_event = _managed_event_for_command(name)
+            expected_event = _managed_event_for_command(contract, name)
             if expected_event is not None:
                 observed_event = event["event"]
                 event_name = expected_event["event"]
+                if event_name in REFRESH_FAILURES and observed_event.get("event") not in {event_name, "RefreshSucceeded"}:
+                    issues.append(_issue("I10", event["commandRef"], event, f"this failure is reported to the session as {event_name}", observed_event.get("event")))
+                    # Judge what follows by the event that the app did report.
+                    event_name = observed_event.get("event")
+                if event_name not in REFRESH_RESPONSES | {"LoginSucceeded", "TokenExpired", "Logout"}:
+                    continue
                 if observed_event.get("event") != event_name:
                     issues.append(_history_error("managed event does not match its app command", event, event["commandRef"]))
                 else:
                     pre, actual = event["pre"], event["result"]
                     request_owner = event.get("requestOwnerId")
-                    foreign = event_name in {"RefreshSucceeded", "RefreshFailed"} and request_owner is not None and request_owner != pre["ownerId"]
+                    foreign = event_name in REFRESH_RESPONSES and request_owner is not None and request_owner != pre["ownerId"]
                     if foreign:
                         expected = {"ownerId": pre["ownerId"], "state": pre["state"], "pendingRequestId": pre["pendingRequestId"], "nextRequestId": pre["nextRequestId"], "effects": [], "rejection": "ForeignRequest"}
                     else:
@@ -1968,7 +1999,7 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
                             expected = None
                     if expected is not None and actual != expected:
                         issues.append(_history_error("managed reducer result differs from the frozen oracle", event, event["commandRef"]))
-                    if event_name in {"RefreshSucceeded", "RefreshFailed"}:
+                    if event_name in REFRESH_RESPONSES:
                         slot_delivery_count[event.get("slotId")] += 1
                         slot = slots.get(event.get("slotId"))
                         stale = foreign or pre["state"] != "Refreshing" or pre["pendingRequestId"] != observed_event.get("requestId") or active_slot.get(pid) != event.get("slotId")
@@ -1976,6 +2007,9 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
                             prior_view = last_projection.get(pid)
                             prior_store = last_store.get(pid)
                             stale_commands[key] = {"projection": prior_view, "store": prior_store, "slot": slot}
+                        elif event_name == "RefreshUnavailable":
+                            # An unknown outcome ends the attempt without a store write.
+                            active_slot.pop(pid, None)
                 if event_name == "Logout":
                     active_slot.pop(pid, None)
 
@@ -2011,14 +2045,17 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
             elif cause == "Logout":
                 eligible = command_name.startswith("Logout") and reducer is not None and "ClearCredentials" in {item["effect"] for item in reducer["result"]["effects"]}
             elif cause in {"RefreshSuccess", "RefreshFailure"}:
-                wanted = "RefreshSucceeded" if cause == "RefreshSuccess" else "RefreshFailed"
+                wanted = "RefreshSucceeded" if cause == "RefreshSuccess" else "RefreshRejected"
                 eligible = bool(
                     command_name.startswith("Deliver(") and reducer and reducer["event"]["event"] == wanted and slot
                     and active_slot.get(pid) == slot_id and event.get("ownerId") == reducer["pre"]["ownerId"] == slot["ownerId"]
                     and event.get("epochId") == slot["epochId"] == reducer["epochId"]
                     and reducer["pre"]["state"] == "Refreshing" and reducer["pre"]["pendingRequestId"] == slot["requestId"] == reducer["event"].get("requestId")
                     and reducer["result"]["rejection"] is None
-                    and ((cause == "RefreshSuccess" and reducer["result"]["state"] == "Authenticated") or (cause == "RefreshFailure" and reducer["result"]["state"] == "Unauthenticated"))
+                    and (
+                        (cause == "RefreshSuccess" and reducer["result"]["state"] == "Authenticated" and event["operation"] == "replace" and event["after"]["kind"] == "Present")
+                        or (cause == "RefreshFailure" and reducer["result"]["state"] == "Unauthenticated" and event["operation"] == "clear")
+                    )
                 )
             elif cause == "RetryCleanup":
                 eligible = command_name == "RetryCleanup" and event["operation"] == "clear"
@@ -2026,11 +2063,17 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
                 eligible = command_name == "CancelRefresh" and event["operation"] == "clear"
             elif cause == "FaultCleanup":
                 cleanup_fault = next((item for item in event_list if item.get("kind") == "storeFault" and item.get("commandRef") == event["commandRef"] and item.get("localSequence", MAX_I64) < event.get("localSequence", 0)), None)
-                eligible = bool(cleanup_fault) and command_name.startswith(("Login(", "Deliver(", "Logout")) and event["operation"] == "clear"
+                # An unknown outcome touches no storage, so there is no failure to clean up after.
+                unavailable = reducer is not None and reducer["event"]["event"] == "RefreshUnavailable"
+                eligible = bool(cleanup_fault) and not unavailable and command_name.startswith(("Login(", "Deliver(", "Logout")) and event["operation"] == "clear"
             elif cause == "DeferredLogoutClear":
                 eligible = False
             if not eligible:
                 issues.append(_issue("I2", event["commandRef"], event, "admitted command/slot authorizes this mutation", f"unadmitted {cause} mutation"))
+                if event["operation"] == "clear" or event["after"]["kind"] == "Absent":
+                    issues.append(_issue("I10", event["commandRef"], event, "credential deletion follows Bootstrap, Logout, CancelRefresh, RetryCleanup, FaultCleanup or RefreshRejected for the current slot", {
+                        "cause": cause, "managedEvent": reducer["event"]["event"] if reducer else None,
+                    }))
             if slot and slot_commit_count[slot_id] > 0 and cause in {"RefreshSuccess", "RefreshFailure", "DeferredLogoutClear"}:
                 issues.append(_issue("I7", event["commandRef"], event, "a slot authorizes at most one credential commit", f"slot {slot_id} was already committed"))
             if slot and slot_id not in {active_slot.get(pid)}:
@@ -2074,6 +2117,8 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
             if prior is not None and event["before"] != prior:
                 issues.append(_history_error("detached effect before-value differs from last verified readback", event, origin))
             issues.append(_issue("I2", origin, event, "credential mutations are owned by the active app command or eligible slot", "detached Logout effect changed storage after its receipt"))
+            if event["after"].get("kind") == "Absent":
+                issues.append(_issue("I10", origin, event, "credential deletion happens inside the command that has the authority to delete", "detached Logout effect deleted a credential after its receipt"))
             current_account = current_login.get(pid, {}).get("account")
             if current_account is not None and origin_account is not None and current_account != origin_account:
                 issues.append(_issue("I4", origin, event, "a prior Logout effect cannot clear a later account", {"originAccount": origin_account, "currentAccount": current_account, "after": event["after"]}))
@@ -2104,6 +2149,12 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
                 issues.append(_history_error("native transport receipt has no matching server response evidence", event, event["commandRef"]))
             if event["outcome"] not in {"success", "failure"}:
                 issues.append(_history_error("transport outcome is outside the frozen envelope", event, event["commandRef"]))
+            # The label of the delivery names the fault, and the fault has one frozen code on both platforms.
+            command_name = inventory[(pid, event["commandRef"]["id"])]
+            expected_pair = _transport_pair_for_label(command_name.rsplit(",", 1)[-1].removesuffix(")")) if command_name.startswith("Deliver(") else None
+            if expected_pair is not None and (event["outcome"], event["failureCode"]) != expected_pair:
+                invariant = "I2" if expected_pair[0] == "success" else "I10"
+                issues.append(_issue(invariant, event["commandRef"], event, f"{command_name} is reported as {expected_pair[1] or expected_pair[0]}", event["failureCode"] or event["outcome"]))
 
         elif kind == "uiPublishAck":
             key = (pid, event["commandRef"]["id"])

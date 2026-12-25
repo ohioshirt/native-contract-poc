@@ -12,7 +12,7 @@ class CounterHistoryTests(unittest.TestCase):
         return history(oracle("test", events, spec, seed)["steps"])
 
     def test_order_is_not_issuance(self):
-        events = [LOGIN, EXPIRE, response("RefreshFailed", 1), response("RefreshSucceeded", 5),
+        events = [LOGIN, EXPIRE, response("RefreshRejected", 1), response("RefreshSucceeded", 5),
                   response("RefreshSucceeded", 4), EXPIRE]
         self.assertEqual(self.scan(events, 4), {
             "lower_unissued": {"trigger": 2, "observe": 5},
@@ -20,7 +20,7 @@ class CounterHistoryTests(unittest.TestCase):
         })
 
     def test_only_later_exhaustion_observes_counter(self):
-        stale = response("RefreshFailed", MAX_ID - 1)
+        stale = response("RefreshRejected", MAX_ID - 1)
         events = [LOGIN, EXPIRE, response("RefreshSucceeded", MAX_ID - 1), EXPIRE,
                   stale, stale, EXPIRE, response("RefreshSucceeded", MAX_ID)]
         self.assertEqual(self.scan(events, MAX_ID - 1), {"issued": {"trigger": 4, "observe": None}})
