@@ -69,6 +69,13 @@ class IosCleanupRetryTests(unittest.TestCase):
     def test_trace_export_reuses_the_container_found_during_the_test(self):
         self.assertEqual(self._export(9, ios_container=True), [])
 
+    def test_xctest_failure_lines_are_found_for_the_job_log(self):
+        failure = "/src/ScenarioUITests.swift:610: error: -[UITests.ScenarioUITests testFrozenScenarioHarness] : failed"
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertEqual(controller.xctest_failures(temporary), [])
+            (Path(temporary) / "stdout.log").write_text(f"Test Case started\n{failure}\n** TEST FAILED **\n")
+            self.assertEqual(controller.xctest_failures(temporary), [failure])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2637,6 +2637,15 @@ def ios_screenshot_rows(directory, *, scenario_id, ordinal,
     return sorted(rows, key=lambda row: row["path"])
 
 
+def xctest_failures(runner_output, limit=5):
+    """The first XCTest failure lines, so the job log says why xcodebuild exited nonzero."""
+    try:
+        text = (Path(runner_output) / "stdout.log").read_text(errors="replace")
+    except OSError:
+        return []
+    return [line.strip()[:400] for line in text.splitlines() if " error: -[" in line][:limit]
+
+
 def _copy_ios_process_artifacts(device, process_id, ordinal, scenario_id, case_root, *, command_runner=subprocess.run,
                                 ios_container=None):
     attempt_id = process_id.split("/", 1)[0]
@@ -3145,6 +3154,9 @@ def _run_case(
                     exitCode=runner_result["exitCode"], timedOut=runner_result["timedOut"],
                     seconds=time.monotonic() - runner_started,
                 )
+                if platform == "ios" and runner_result["exitCode"] != 0:
+                    for line in xctest_failures(runner_output):
+                        progress.event("launch-runner-failure", scenario=scenario_id, launch=ordinal, detail=line)
             except (OSError, ValueError, TimeoutError) as exc:
                 infra_detail = f"native test runner failed for launch {ordinal}: {exc}"
                 progress.event("launch-runner-error", scenario=scenario_id, variant=variant_id, launch=ordinal,
