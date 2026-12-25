@@ -3,7 +3,7 @@
 基準は `7e9a5c5`（契約 v4）。契約 v5 の SHA-256 は
 `5297c6b04f871795a3e9ee3c201603ff029af44c5f280de71176da9dcbd9ba68`。
 
-**v5 では、サーバーが拒否したと確認できたときだけ資格情報を消します。** Linux で動く検証は、後述の iOS のテスト1件を除いて通りました。Android エミュレータでも全ケースが通りました。iOS シミュレータでの全ケースの実行と、GitHub Actions 上の所要時間の測定はまだです。
+**v5 では、サーバーが拒否したと確認できたときだけ資格情報を消します。** GitHub Actions の verify と、Android エミュレータの全ケースが通りました。iOS シミュレータでは27ケース中22ケースが通り、残り5ケースは判定の前に止まっています。
 
 ## 契約
 
@@ -60,7 +60,7 @@ Swift と Kotlin は、互いのソースを見ない別々の担当が変更し
 |アプリ27ケース（Linux の代替環境）|両 OS とも27件 PASS、I10 違反なし|
 |アプリ27ケース（Android エミュレータ、API 35）|27件 PASS。負例 N1〜N4 の5件は SEMANTIC_FAIL（[実行記録](https://github.com/ohioshirt/native-contract-poc/actions/runs/51618490744/job/159549001089)）|
 
-iOS で落ちた1件は、少しずつ届き続ける応答を2秒で打ち切るテストです。実装は `timeoutIntervalForResource` で全体の期限を決めますが、Linux の Foundation では15秒待っても終わりませんでした。Apple の Foundation で通ることは未確認です。
+iOS で落ちた1件は、少しずつ届き続ける応答を2秒で打ち切るテストです。実装は `timeoutIntervalForResource` で全体の期限を決めますが、Linux の Foundation では15秒待っても終わりませんでした。Actions の iOS シミュレータでは通りました。
 
 ### 削除する変異
 
@@ -92,6 +92,8 @@ RefreshUnavailable で資格情報を消す変異を、同期と非同期の両�
 
 **長さの上限は変えません。** GitHub Actions の verify は直近10回が7〜13分で、制限は45分です。全体が同じ比率（2.5倍）で延びても33分に収まります。Actions で30分を超えたら、変異検査だけ長さ4に減らすことを検討します。通常の比較の長さは減らしません。
 
+Actions の verify（macOS 15）は、v5 の全ゲートを14分22秒で終えました（[実行記録](https://github.com/ohioshirt/native-contract-poc/actions/runs/51710279444)）。30分より短いので、上限は変えないままです。
+
 ## 評価器の修正
 
 実装を評価した後に、固定した評価器を2か所直しました。どちらの修正も判定を緩めていません。変更前のアプリの結果は、修正後の評価器で測り直した値です。
@@ -115,11 +117,12 @@ PR のレビューで見つかった次の3点を直しました。どれも判�
 
 アプリの27ケースは、実際のアプリのコード（通信、制御、ViewModel）と端末テストのコードを、本物の controller、HTTP サーバー、評価器につないで動かしました。画面、Keychain、adb、シミュレータは代替品です。Android の資格情報ファイルは通常のファイルシステムに書いています。この代替環境は一時的な作業物で、リポジトリには入れていません。
 
-次は確認していません。
+iOS シミュレータで、まだ一度も判定に届いていないのは次の5ケースです。
 
-- iOS のビルド、SwiftUI の画面、Keychain、シミュレータでの全ケース
-- `swift-availability`（Xcode が必要）
-- GitHub Actions 上の v5 の所要時間
+- APP-04、APP-10-RECOVER-OLD、APP-11（publish-pause）、APP-15: `simctl get_app_container` の時間切れ
+- APP-09（replace-before）: テスト開始の記録がないまま `xcodebuild` が終了
+
+APP-03、APP-06、APP-09（replace-after-before-verify）、APP-12-SAVED は、レビュー後の修正より前のコミット（`a1fa370`）で通ったものです。
 
 自動再試行、`Retry-After`、サーバーが更新した後に失われた応答からの回復、OAuth の `invalid_grant` は対象外です。
 
