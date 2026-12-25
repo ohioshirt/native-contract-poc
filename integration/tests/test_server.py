@@ -231,9 +231,15 @@ class ControllableHttpServerTests(unittest.TestCase):
                     self.assertIsNone(body)
                     self.assertEqual(raw, b'{"version":1,"outcome":')
 
-            status, event_document, _ = self.call("GET", f"/control/runs/{self.run_id}/events", headers=self.key_headers())
-            self.assertEqual(status, 200)
-            events = event_document["events"]
+            # The server records the end of a delivery after the client can already read it.
+            deadline = time.monotonic() + 5
+            while True:
+                status, event_document, _ = self.call("GET", f"/control/runs/{self.run_id}/events", headers=self.key_headers())
+                self.assertEqual(status, 200)
+                events = event_document["events"]
+                if events[-1]["kind"] in {"responseWritten", "disconnected"} or time.monotonic() > deadline:
+                    break
+                time.sleep(0.01)
             if outcome in {"http500", "malformed"}:
                 fault_index = next(i for i, event in enumerate(events) if event["kind"] == outcome)
                 self.assertEqual(events[fault_index + 1], {
