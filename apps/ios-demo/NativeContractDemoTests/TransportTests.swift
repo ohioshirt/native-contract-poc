@@ -126,6 +126,10 @@ final class TransportTests: XCTestCase {
             ("401 with the rejection envelope", LoopbackReply(status: 401, body: Self.rejection), "rejected"),
             ("401 with an unusable body", LoopbackReply(status: 401, body: "denied"), "malformed"),
             ("401 with an oversized body", LoopbackReply(status: 401, body: Self.rejection + oversized), "malformed"),
+            ("200 with a truncated body", LoopbackReply(status: 200, body: "{", declaredLength: 100), "disconnected"),
+            ("401 with a truncated body", LoopbackReply(status: 401, body: "{", declaredLength: 100), "disconnected"),
+            ("401 that ends early after the whole rejection", LoopbackReply(status: 401, body: Self.rejection, declaredLength: Self.rejection.utf8.count + 50), "disconnected"),
+            ("403 that ends early after the whole rejection", LoopbackReply(status: 403, body: Self.rejection, declaredLength: Self.rejection.utf8.count + 50), "disconnected"),
         ]
         for testCase in cases {
             let outcome = try await outcome(of: testCase.reply)

@@ -127,6 +127,15 @@ final class URLSessionRefreshTransport: NSObject, RefreshTransport, URLSessionDa
         completionHandler(nil)
     }
 
+    /// URLSession can finish without an error although the body is shorter than its Content-Length,
+    /// for example with status 401. An encoded body is already decoded here, so its length cannot be compared.
+    private static func endedEarly(_ response: URLResponse?, received: Int) -> Bool {
+        guard let response = response as? HTTPURLResponse,
+              response.value(forHTTPHeaderField: "Content-Encoding") == nil else { return false }
+        // Without a Content-Length the expected length is -1.
+        return Int64(received) < response.expectedContentLength
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let context = lock.withLock({ contexts.removeValue(forKey: task.taskIdentifier) }) else { return }
         let outcome: RefreshOutcome
@@ -140,6 +149,8 @@ final class URLSessionRefreshTransport: NSObject, RefreshTransport, URLSessionDa
         } else if errorCode == .cannotParseResponse {
             outcome = .failure("malformed")
         } else if error != nil {
+            outcome = .failure("disconnected")
+        } else if Self.endedEarly(task.response, received: context.body.count) {
             outcome = .failure("disconnected")
         } else if let statusCode = context.statusCode {
             outcome = RefreshWire.parseResponse(
