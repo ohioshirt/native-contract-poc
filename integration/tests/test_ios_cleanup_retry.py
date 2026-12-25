@@ -78,6 +78,18 @@ class IosCleanupRetryTests(unittest.TestCase):
             (Path(temporary) / "stdout.log").write_text(f"Test Case started\n{failure}\n** TEST FAILED **\n")
             self.assertEqual(controller.xctest_failures(temporary), [failure])
 
+    def test_xcodebuild_lines_are_reported_when_no_test_started(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            (Path(temporary) / "stdout.log").write_text(
+                "Testing started\n" + "noise\n" * 40 + "Testing failed:\n\tRunner never connected\n"
+                "\"accessToken\": \"demo-A-v0\"\n** TEST EXECUTE FAILED **\n"
+            )
+            (Path(temporary) / "stderr.log").write_text("xcodebuild: error: Failed to launch\n")
+            lines = controller.xctest_failures(temporary)
+        self.assertEqual(lines[:2], ["Testing failed:", "xcodebuild: error: Failed to launch"])
+        self.assertEqual(lines[-2:], ["Runner never connected", "** TEST EXECUTE FAILED **"])
+        self.assertNotIn("accessToken", "".join(lines))
+
     def test_container_is_found_on_disk_without_simctl(self):
         def install(home, name, identifier):
             container = Path(home, "Library/Developer/CoreSimulator/Devices/OWNED-UUID/data/Containers/Data/Application", name)

@@ -2692,12 +2692,23 @@ def ios_screenshot_rows(directory, *, scenario_id, ordinal,
 
 
 def xctest_failures(runner_output, limit=5):
-    """The first XCTest failure lines, so the job log says why xcodebuild exited nonzero."""
-    try:
-        text = (Path(runner_output) / "stdout.log").read_text(errors="replace")
-    except OSError:
-        return []
-    return [line.strip()[:400] for line in text.splitlines() if " error: -[" in line][:limit]
+    """The lines that say why xcodebuild exited nonzero, for the job log.
+
+    When no test reported a failure, for example because the test runner never connected,
+    these are xcodebuild's own last lines.
+    """
+    lines = []
+    for name in ("stdout.log", "stderr.log"):
+        try:
+            text = (Path(runner_output) / name).read_text(errors="replace")
+        except OSError:
+            continue
+        lines += [line.strip()[:400] for line in text.splitlines() if line.strip() and not _SENSITIVE_TEXT.search(line)]
+    failures = [line for line in lines if " error: -[" in line]
+    if failures:
+        return failures[:limit]
+    errors = [line for line in lines if "error:" in line.lower() or "Testing failed" in line]
+    return errors[:limit] + [line for line in lines[-15:] if line not in errors[:limit]]
 
 
 def _copy_ios_process_artifacts(device, process_id, ordinal, scenario_id, case_root, *, command_runner=subprocess.run,
