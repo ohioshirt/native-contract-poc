@@ -1011,6 +1011,19 @@ def _native_events_from_bytes(raw_bytes, *, process_instance_id):
     return events
 
 
+def _simctl(argv, *, command_runner, timeout_seconds=15):
+    """Run a repeatable simctl command, asking once more if a loaded host is slow.
+
+    Two timeouts become an OSError, so only the current case fails, not the whole stage.
+    """
+    for _ in range(2):
+        try:
+            return command_runner(argv, capture_output=True, text=True, timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            timed_out = exc
+    raise OSError(f"simctl {argv[2]} timed out in 2 tries: {timed_out}") from timed_out
+
+
 def query_ios_app_container(device, *, command_runner=subprocess.run, timeout_seconds=15):
     container = command_runner(
         ["xcrun", "simctl", "get_app_container", device, "dev.nativecontract.demo.ios", "data"],
@@ -2626,11 +2639,9 @@ def ios_screenshot_rows(directory, *, scenario_id, ordinal,
 def _copy_ios_process_artifacts(device, process_id, ordinal, scenario_id, case_root, *, command_runner=subprocess.run):
     attempt_id = process_id.split("/", 1)[0]
     relative = f"Documents/native-harness/{attempt_id}/{scenario_id}/p{ordinal}/native-events.jsonl"
-    container = command_runner(
+    container = _simctl(
         ["xcrun", "simctl", "get_app_container", device, "dev.nativecontract.demo.ios", "data"],
-        capture_output=True,
-        text=True,
-        timeout=15,
+        command_runner=command_runner,
     )
     if container.returncode != 0 or not container.stdout.strip():
         raise OSError("owned iOS app container is unavailable for trace export")
@@ -2871,7 +2882,7 @@ def _android_force_stop(serial, process_id, launch_ordinal, controller_events, c
 def _ios_terminate_app(device, process_id, launch_ordinal, controller_events, command_runner=subprocess.run):
     package = "dev.nativecontract.demo.ios"
     argv = ["xcrun", "simctl", "terminate", device, package]
-    result = command_runner(argv, capture_output=True, text=True, timeout=15)
+    result = _simctl(argv, command_runner=command_runner)
     # XCUITest may already have torn down its application. This specific OS
     # response is acceptable only with a successful independent absence probe.
     already_stopped = (
@@ -2882,7 +2893,7 @@ def _ios_terminate_app(device, process_id, launch_ordinal, controller_events, co
     if result.returncode != 0 and not already_stopped:
         raise OSError("owned iOS app termination was not confirmed")
     probe_argv = ["xcrun", "simctl", "spawn", device, "launchctl", "list"]
-    probe = command_runner(probe_argv, capture_output=True, text=True, timeout=15)
+    probe = _simctl(probe_argv, command_runner=command_runner)
     lines = probe.stdout.splitlines()
     if probe.returncode != 0 or not lines or lines[0].split() != ["PID", "Status", "Label"]:
         raise OSError("owned iOS app process absence probe failed")
