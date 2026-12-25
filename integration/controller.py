@@ -901,6 +901,11 @@ def _release_outcome(command, variant):
     raise ValueError("frozen Deliver command has no supported server outcome")
 
 
+# The app records the slot before it sends the request, and a loaded hosted runner can take
+# more than 10 seconds to deliver it. This stays below the 45 seconds the UI test waits.
+_DELIVERY_RELEASE_SECONDS = 30
+
+
 def release_pending_delivery(
     run,
     *,
@@ -1247,6 +1252,26 @@ class NativeProgressBridge:
                 reason = "stable error window" if last_error is not None else "retry window"
                 raise TimeoutError(f"{description} was not visible before the 15-second audit {reason}{detail}") from last_error
             time.sleep(min(0.05, remaining))
+
+    def _transport_result(self, process_id, wire_tag):
+        """Say what the app recorded for one request, to explain a failed release."""
+        try:
+            events = read_live_native_events(
+                platform=self.platform,
+                device=self.device,
+                attempt_id=self.attempt_id,
+                process_instance_id=process_id,
+                command_runner=self.command_runner,
+                timeout_seconds=self._remaining_timeout(15),
+                ios_container=self._ios_container(process_id),
+            )
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+            return f"the app's record of this request could not be read ({type(exc).__name__})"
+        results = [
+            f"{event.get('outcome')}/{event.get('failureCode')}" for event in events
+            if event.get("kind") == "transportReceived" and event.get("requestTag") == wire_tag
+        ]
+        return f"the app recorded transport results {results} for this request"
 
     def _bootstrap_probe_command_ref(self, status, snapshot=None):
         process_id = status["processInstanceId"]
@@ -1613,16 +1638,19 @@ class NativeProgressBridge:
                     ),
                     description="unconsumed native Deliver slot",
                 )
-                release_pending_delivery(
-                    self.run,
-                    command=command,
-                    variant=self.variant,
-                    process_instance_id=process_id,
-                    wire_tag=wire_tag,
-                    controller_events=self.controller_events,
-                    known_server_sequences=self.known_server_sequences,
-                    timeout_seconds=self._remaining_timeout(10),
-                )
+                try:
+                    release_pending_delivery(
+                        self.run,
+                        command=command,
+                        variant=self.variant,
+                        process_instance_id=process_id,
+                        wire_tag=wire_tag,
+                        controller_events=self.controller_events,
+                        known_server_sequences=self.known_server_sequences,
+                        timeout_seconds=self._remaining_timeout(_DELIVERY_RELEASE_SECONDS),
+                    )
+                except TimeoutError as exc:
+                    raise TimeoutError(f"{exc}; {self._transport_result(process_id, wire_tag)}") from exc
         elif status["phase"] == "end":
             self.end_seen.add(process_id)
 

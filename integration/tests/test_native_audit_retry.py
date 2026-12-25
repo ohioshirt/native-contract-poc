@@ -127,6 +127,54 @@ class NativeAuditRetryTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(release.call_args.kwargs["wire_tag"], wire_tag)
 
+    def test_failed_release_reports_what_the_app_recorded_for_the_request(self):
+        process_id = "attempt-01/APP-16/p1"
+        wire_tag = process_id + ":refresh:3"
+        reference = {"processInstanceId": process_id, "id": 3}
+        slot = {
+            "kind": "slotIssued", "processInstanceId": process_id, "localSequence": 1,
+            "commandRef": reference, "slotId": "slot-A1", "wireTag": wire_tag,
+        }
+        received = {
+            "kind": "transportReceived", "processInstanceId": process_id, "localSequence": 2,
+            "commandRef": reference, "slotId": "slot-A1", "requestTag": wire_tag,
+            "outcome": "failure", "failureCode": "network",
+        }
+        slot_only = json.dumps(slot) + "\n"
+        for later, expected in (
+            (slot_only, r"results \[\] for this request"),
+            (slot_only + json.dumps(received) + "\n", r"results \['failure/network'\] for this request"),
+            ("{", r"could not be read \(\w+\)"),
+        ):
+            payloads = iter((slot_only, later))
+            release = Mock(side_effect=TimeoutError("no held response"))
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temporary:
+                bridge = controller.NativeProgressBridge(
+                    platform="android",
+                    run=SimpleNamespace(),
+                    device="emulator-5580",
+                    attempt_id="attempt-01",
+                    scenario={"id": "APP-16"},
+                    variant=None,
+                    controller_events=[],
+                    observations=[],
+                    process_artifact_directory=Path(temporary),
+                    command_runner=lambda argv, **_: subprocess.CompletedProcess(
+                        argv, 0, stdout=next(payloads).encode(), stderr=b""
+                    ),
+                )
+                with patch("integration.controller.release_pending_delivery", release), self.assertRaisesRegex(
+                    TimeoutError, "no held response; the app.*" + expected
+                ):
+                    bridge({
+                        "scenarioId": "APP-16",
+                        "processInstanceId": process_id,
+                        "checkpointName": "delivery.3",
+                        "phase": "releaseRequested",
+                        "command": "Deliver(current,serverError)",
+                    })
+            self.assertEqual(release.call_args.kwargs["timeout_seconds"], 30)
+
     def test_replay_status_retries_a_torn_audit_before_binding_source(self):
         trace, _, _ = make_app06_trace()
         process_id = trace["processInstances"][0]["processInstanceId"]
