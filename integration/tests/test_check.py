@@ -11,6 +11,7 @@ from integration import check as check_module
 from integration import model as integration_model
 from integration.check import _managed_ok, check_control_trace, check_trace
 from integration.tests._history_fixtures import (
+    _ProcessHistory,
     make_app02_trace,
     make_app01_trace,
     make_app06_trace,
@@ -299,6 +300,129 @@ class IndependentCheckerTests(unittest.TestCase):
         report = check_trace(self.contract, self.scenarios["APP-13"], trace, server, observations)
         self.assertEqual(report["classification"], "SEMANTIC_FAIL")
         self.assertIn("I10", {item["invariant"] for item in report["violations"]})
+
+    def test_refresh_success_cannot_delete_the_credential(self):
+        absent = {"kind": "Absent"}
+        for operation in ("clear", "replace"):
+            for variant in ("store-pause", "publish-pause"):
+                with self.subTest(variant=variant, operation=operation):
+                    trace, server, observations = make_app11_trace(variant)
+                    ids = {row["name"]: row["commandRef"]["id"] for row in trace["commandInventory"]}
+                    deliver = next(ident for name, ident in ids.items() if name.startswith("Deliver("))
+                    for event in trace["events"]:
+                        ident = (event.get("commandRef") or {}).get("id")
+                        if ident == deliver and event["kind"] == "storeMutation":
+                            event.update(operation=operation, after=absent)
+                        elif ident == deliver and event["kind"] == "storeReadback":
+                            event.update(operation=operation, observation=absent)
+                        elif ident == deliver and event["kind"] == "uiPublishAck":
+                            event["view"].update(phase="SignedOut", account=None, credentialVersion=None)
+                        elif ident == deliver and event["kind"] == "commandReceipt":
+                            event["observation"]["store"] = absent
+                            event["observation"]["view"].update(phase="SignedOut", account=None, credentialVersion=None)
+                        elif ident == ids["Logout"] and event["kind"] == "storeMutation":
+                            event["before"] = absent
+                    report = self.check("APP-11", trace, server, observations)
+                    self.assertEqual(report["classification"], "SEMANTIC_FAIL")
+                    self.assertTrue(any(
+                        item["invariant"] == "I10" and "RefreshSuccess" in str(item["actual"]) for item in report["violations"]
+                    ))
+
+    def test_fault_cleanup_cannot_delete_after_refresh_unavailable(self):
+        absent, kept = {"kind": "Absent"}, {"kind": "Present", "account": "A", "version": 0}
+        command = _ProcessHistory.command
+
+        def faulted(history, ident, name, **fields):
+            if ident == 4:
+                fields.update(
+                    store_fault={"operation": "clear", "fault": "clearBefore", "mutationApplied": False, "verification": "notAttempted", "before": kept, "observation": kept},
+                    fault_cleanup_mutation={"operation": "clear", "cause": "FaultCleanup", "before": kept, "after": absent},
+                    final_store=absent, phase="SignedOut", account=None, version=None,
+                )
+            elif ident == 5:
+                fields.update(final_store=absent, phase="SignedOut", account=None, version=None, pending=None)
+            elif ident == 6:
+                fields["store_mutation"] = {**fields["store_mutation"], "before": absent}
+            return command(history, ident, name, **fields)
+
+        with patch.object(_ProcessHistory, "command", faulted):
+            history = make_app15_trace()
+        report = self.check("APP-15", *history)
+        self.assertEqual(report["classification"], "SEMANTIC_FAIL")
+        self.assertTrue(any(
+            item["invariant"] == "I10" and "FaultCleanup" in str(item["actual"]) for item in report["violations"]
+        ))
+
+    def test_rejection_deletes_only_with_a_clear(self):
+        trace, server, observations = make_app13_trace("rejected-current")
+        for event in trace["events"]:
+            if event["kind"] in {"storeMutation", "storeReadback"} and event["commandRef"]["id"] == 4:
+                event["operation"] = "replace"
+        report = self.check("APP-13", trace, server, observations)
+        self.assertEqual(report["classification"], "SEMANTIC_FAIL")
+        self.assertIn("I10", {item["invariant"] for item in report["violations"]})
+
+    def test_refresh_unavailable_cannot_leave_the_credential_unknown(self):
+        kept, unknown = {"kind": "Present", "account": "A", "version": 0}, {"kind": "Unknown", "errorCode": "readFailed"}
+        command = _ProcessHistory.command
+
+        def faulted(history, ident, name, **fields):
+            if ident == 4:
+                fields.update(
+                    store_fault={"operation": "clear", "fault": "clearAfterBeforeVerify", "mutationApplied": True, "verification": "failed", "before": kept, "observation": unknown},
+                    final_store=unknown,
+                )
+            elif ident == 5:
+                fields.update(final_store=unknown)
+            elif ident == 6:
+                fields["store_mutation"] = {**fields["store_mutation"], "before": unknown}
+            return command(history, ident, name, **fields)
+
+        with patch.object(_ProcessHistory, "command", faulted):
+            history = make_app15_trace()
+        report = self.check("APP-15", *history)
+        self.assertEqual(report["classification"], "SEMANTIC_FAIL")
+        self.assertTrue(any(
+            item["invariant"] == "I10" and "Unknown" in str(item["actual"]) for item in report["violations"]
+        ))
+
+    def test_refresh_unavailable_keeps_the_signed_in_view(self):
+        trace, server, observations = make_app15_trace()
+        for event in trace["events"]:
+            if (event.get("commandRef") or {}).get("id") == 4 and event["kind"] in {"uiPublishAck", "commandReceipt"}:
+                view = event["view"] if event["kind"] == "uiPublishAck" else event["observation"]["view"]
+                view.update(phase="SignedOut", account=None, credentialVersion=None)
+        report = self.check("APP-15", trace, server, observations)
+        self.assertEqual(report["classification"], "SEMANTIC_FAIL")
+        self.assertIn("I6", {item["invariant"] for item in report["violations"]})
+
+    def test_every_failed_delivery_reports_the_code_of_its_fault(self):
+        for scenario_id, make, occurrence in (("APP-05", make_app05_trace, 0), ("APP-16", make_app16_trace, 0), ("APP-16", make_app16_trace, 1)):
+            self.assertEqual(self.check(scenario_id, *make())["classification"], "PASS")
+            for code in ("rejected", "server", "timeout", "unknownCode"):
+                trace, server, observations = make()
+                received = [event for event in trace["events"] if event["kind"] == "transportReceived"][occurrence]
+                if received["failureCode"] == code:
+                    continue
+                received["failureCode"] = code
+                with self.subTest(scenario=scenario_id, occurrence=occurrence, code=code):
+                    report = self.check(scenario_id, trace, server, observations)
+                    self.assertEqual(report["classification"], "SEMANTIC_FAIL")
+                    self.assertIn("I10", {item["invariant"] for item in report["violations"]})
+
+    def test_replayed_success_reports_a_success(self):
+        command = _ProcessHistory.command
+
+        def received(history, ident, name, **fields):
+            if name == "Deliver(replay,success)":
+                fields["delivery"] = fields.pop("completion")
+            return command(history, ident, name, **fields)
+
+        for outcome, code, expected in (("success", None, "PASS"), ("failure", "server", "SEMANTIC_FAIL")):
+            with self.subTest(outcome=outcome), patch.object(_ProcessHistory, "command", received):
+                trace, server, observations = make_app06_trace()
+                [event for event in trace["events"] if event["kind"] == "transportReceived"][1].update(outcome=outcome, failureCode=code)
+                self.assertEqual(self.check("APP-06", trace, server, observations)["classification"], expected)
 
     def test_failure_code_must_select_its_frozen_managed_event(self):
         trace, server, observations = make_app13_trace("rejected-current")

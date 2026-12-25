@@ -101,6 +101,16 @@ RefreshUnavailable で資格情報を消す変異を、同期と非同期の両�
 
 使えないステータス行も malformed とし、iOS では `URLError.cannotParseResponse` を対応させました。`badServerResponse` は、応答なしで閉じた接続でも Linux の Foundation が返すため disconnected のままです。Apple の Foundation がどの値を返すかは未確認です。
 
+### レビュー後の修正
+
+PR のレビューで見つかった次の3点を直しました。どれも判定を厳しくする変更です。
+
+- iOS は、本文が `Content-Length` より短いまま切れた 401 を `rejected` と読み、資格情報を消していた。`URLSession` がこの切断をエラーにしないため。受信した長さを比べて `disconnected` にする。最後のチャンクが欠けた chunked の応答と、`Content-Encoding` のある 401 の切断は、アプリから見えないので例外として残る（[integration/native-anchors.md](../../integration/native-anchors.md)）。
+- I10 は、RefreshSuccess を理由にした削除と、RefreshUnavailable の後の FaultCleanup による削除を見逃していた。どちらも違反にし、RefreshUnavailable の後に資格情報と SignedIn の表示が残ることも調べる。
+- 失敗コードは、シナリオごとに1つの配達でしか照合していなかった。すべての配達で、起こした障害のコードと一致することを調べる。
+
+変更前のアプリが `main` の Actions で残した実行記録 54件を修正前後の評価器で読み直し、判定が変わらないことを確かめました。
+
 ## アプリの実行方法と未検証の範囲
 
 アプリの27ケースは、実際のアプリのコード（通信、制御、ViewModel）と端末テストのコードを、本物の controller、HTTP サーバー、評価器につないで動かしました。画面、Keychain、adb、シミュレータは代替品です。Android の資格情報ファイルは通常のファイルシステムに書いています。この代替環境は一時的な作業物で、リポジトリには入れていません。

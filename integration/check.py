@@ -1962,6 +1962,12 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
                             issues.append(_issue("I7", event["commandRef"], event, "stale delivery receipt is ignored", event["status"]))
                     elif event["status"] not in {"Completed", "FaultLocked", "RejectedExhausted"}:
                         issues.append(_issue("I7", event["commandRef"], event, "eligible delivery reports its commit/fault status", event["status"]))
+                    elif event["status"] == "Completed" and observation["managed"]["state"] == "Authenticated":
+                        # The session goes on, so the credential and the signed-in view must still be there.
+                        if observation["store"]["kind"] != "Present":
+                            issues.append(_issue("I10", event["commandRef"], event, "an authenticated session keeps its credential", observation["store"]))
+                        if observation["view"]["phase"] != "SignedIn":
+                            issues.append(_issue("I6", event["commandRef"], event, "a completed delivery of an authenticated session shows SignedIn", observation["view"]))
             last_managed[pid] = observation["managed"]
         elif kind == "managedReduced":
             key = (pid, event["commandRef"]["id"])
@@ -2046,7 +2052,10 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
                     and event.get("epochId") == slot["epochId"] == reducer["epochId"]
                     and reducer["pre"]["state"] == "Refreshing" and reducer["pre"]["pendingRequestId"] == slot["requestId"] == reducer["event"].get("requestId")
                     and reducer["result"]["rejection"] is None
-                    and ((cause == "RefreshSuccess" and reducer["result"]["state"] == "Authenticated") or (cause == "RefreshFailure" and reducer["result"]["state"] == "Unauthenticated"))
+                    and (
+                        (cause == "RefreshSuccess" and reducer["result"]["state"] == "Authenticated" and event["operation"] == "replace" and event["after"]["kind"] == "Present")
+                        or (cause == "RefreshFailure" and reducer["result"]["state"] == "Unauthenticated" and event["operation"] == "clear")
+                    )
                 )
             elif cause == "RetryCleanup":
                 eligible = command_name == "RetryCleanup" and event["operation"] == "clear"
@@ -2054,12 +2063,14 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
                 eligible = command_name == "CancelRefresh" and event["operation"] == "clear"
             elif cause == "FaultCleanup":
                 cleanup_fault = next((item for item in event_list if item.get("kind") == "storeFault" and item.get("commandRef") == event["commandRef"] and item.get("localSequence", MAX_I64) < event.get("localSequence", 0)), None)
-                eligible = bool(cleanup_fault) and command_name.startswith(("Login(", "Deliver(", "Logout")) and event["operation"] == "clear"
+                # An unknown outcome touches no storage, so there is no failure to clean up after.
+                unavailable = reducer is not None and reducer["event"]["event"] == "RefreshUnavailable"
+                eligible = bool(cleanup_fault) and not unavailable and command_name.startswith(("Login(", "Deliver(", "Logout")) and event["operation"] == "clear"
             elif cause == "DeferredLogoutClear":
                 eligible = False
             if not eligible:
                 issues.append(_issue("I2", event["commandRef"], event, "admitted command/slot authorizes this mutation", f"unadmitted {cause} mutation"))
-                if event["operation"] == "clear":
+                if event["operation"] == "clear" or event["after"]["kind"] == "Absent":
                     issues.append(_issue("I10", event["commandRef"], event, "credential deletion follows Bootstrap, Logout, CancelRefresh, RetryCleanup, FaultCleanup or RefreshRejected for the current slot", {
                         "cause": cause, "managedEvent": reducer["event"]["event"] if reducer else None,
                     }))
@@ -2138,6 +2149,12 @@ def _evaluate(contract, scenario, trace, server_events, ui_observations):
                 issues.append(_history_error("native transport receipt has no matching server response evidence", event, event["commandRef"]))
             if event["outcome"] not in {"success", "failure"}:
                 issues.append(_history_error("transport outcome is outside the frozen envelope", event, event["commandRef"]))
+            # The label of the delivery names the fault, and the fault has one frozen code on both platforms.
+            command_name = inventory[(pid, event["commandRef"]["id"])]
+            expected_pair = _transport_pair_for_label(command_name.rsplit(",", 1)[-1].removesuffix(")")) if command_name.startswith("Deliver(") else None
+            if expected_pair is not None and (event["outcome"], event["failureCode"]) != expected_pair:
+                invariant = "I2" if expected_pair[0] == "success" else "I10"
+                issues.append(_issue(invariant, event["commandRef"], event, f"{command_name} is reported as {expected_pair[1] or expected_pair[0]}", event["failureCode"] or event["outcome"]))
 
         elif kind == "uiPublishAck":
             key = (pid, event["commandRef"]["id"])
