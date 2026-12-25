@@ -29,6 +29,8 @@ _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}\Z")
 # while a fresh invocation succeeds, so each attempt is bounded and retried.
 _SIMCTL_INVENTORY_TIMEOUT_SECONDS = 60
 _SIMCTL_INVENTORY_ATTEMPTS = 5
+# Commands that change a simulator are not repeated, so a slow hosted runner gets one long try.
+_SIMCTL_CHANGE_TIMEOUT_SECONDS = 180
 _UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\Z")
 _AVD_NAME = re.compile(r"native_contract_[A-Za-z0-9_]{1,48}\Z")
 
@@ -177,7 +179,7 @@ class CiDeviceBootstrap:
             stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
             self._record(argv, cwd=Path.cwd(), environment=env, stdout=stdout, stderr=stderr, exit_code=None, timed_out=True)
-            raise DeviceCommandTimeout("owned device command timed out") from exc
+            raise DeviceCommandTimeout(f"owned device command timed out after {timeout:.0f}s: {' '.join(map(str, argv[:4]))}") from exc
         row = self._record(
             argv,
             cwd=Path(__file__).resolve().parents[1],
@@ -190,10 +192,10 @@ class CiDeviceBootstrap:
             raise DeviceBootstrapError(f"owned device command failed with exit {completed.returncode}: {argv[0]}")
         return row
 
-    def _simctl_inventory(self):
+    def _simctl_inventory(self, kind="devices"):
         for attempt in range(1, _SIMCTL_INVENTORY_ATTEMPTS + 1):
             try:
-                return self._run(["xcrun", "simctl", "list", "devices", "--json"], timeout_seconds=_SIMCTL_INVENTORY_TIMEOUT_SECONDS)
+                return self._run(["xcrun", "simctl", "list", kind, "--json"], timeout_seconds=_SIMCTL_INVENTORY_TIMEOUT_SECONDS)
             except DeviceCommandTimeout:
                 if attempt == _SIMCTL_INVENTORY_ATTEMPTS:
                     raise
@@ -268,11 +270,12 @@ class CiDeviceBootstrap:
         version = self._run(["xcodebuild", "-version"])["stdout"]
         if re.search(r"(?m)^Xcode 16\.2$", version) is None:
             raise DeviceBootstrapError("iOS owned simulator requires Xcode 16.2")
-        runtime_doc = json.loads(self._run(["xcrun", "simctl", "list", "runtimes", "--json"])["stdout"])
+        runtime_doc = json.loads(self._simctl_inventory("runtimes")["stdout"])
         runtime = _runtime_row(runtime_doc)
         name = f"NativeContract-{self.run_id}"
         device_type = "com.apple.CoreSimulator.SimDeviceType.iPhone-16"
-        created = self._run(["xcrun", "simctl", "create", name, device_type, runtime["identifier"]])
+        created = self._run(["xcrun", "simctl", "create", name, device_type, runtime["identifier"]],
+                            timeout_seconds=_SIMCTL_CHANGE_TIMEOUT_SECONDS)
         udid = created["stdout"].strip()
         if _UUID.fullmatch(udid) is None:
             raise DeviceBootstrapError("simctl create did not return a canonical simulator UUID")
@@ -285,7 +288,7 @@ class CiDeviceBootstrap:
         }
         self.resources["ios"] = resource
         self._save_ownership()
-        self._run(["xcrun", "simctl", "boot", udid])
+        self._run(["xcrun", "simctl", "boot", udid], timeout_seconds=_SIMCTL_CHANGE_TIMEOUT_SECONDS)
         self._run(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout_seconds=self._remaining())
         devices_doc = json.loads(self._simctl_inventory()["stdout"])
         rows = [row for row in _device_rows(devices_doc) if row.get("udid", "").casefold() == udid.casefold()]
@@ -488,8 +491,8 @@ class CiDeviceBootstrap:
             raise DeviceBootstrapError("simulator UUID no longer resolves to the owned device name")
         udid = matching[0]["udid"]
         if matching[0].get("state") == "Booted":
-            self._run(["xcrun", "simctl", "shutdown", udid], check=False)
-        self._run(["xcrun", "simctl", "delete", udid])
+            self._run(["xcrun", "simctl", "shutdown", udid], check=False, timeout_seconds=_SIMCTL_CHANGE_TIMEOUT_SECONDS)
+        self._run(["xcrun", "simctl", "delete", udid], timeout_seconds=_SIMCTL_CHANGE_TIMEOUT_SECONDS)
 
     def _cleanup_android(self, resource):
         if not isinstance(resource, dict) or resource.get("platform") != "android" or resource.get("owned") is not True:
