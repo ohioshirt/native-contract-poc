@@ -1011,8 +1011,21 @@ def _native_events_from_bytes(raw_bytes, *, process_instance_id):
     return events
 
 
+def query_ios_app_container(device, *, command_runner=subprocess.run, timeout_seconds=15):
+    container = command_runner(
+        ["xcrun", "simctl", "get_app_container", device, "dev.nativecontract.demo.ios", "data"],
+        capture_output=True,
+        text=True,
+        timeout=timeout_seconds,
+    )
+    if container.returncode != 0 or not isinstance(container.stdout, str) or not container.stdout.strip():
+        raise OSError("owned iOS simulator app container is unavailable")
+    return Path(container.stdout.strip())
+
+
 def read_live_native_events(
-    *, platform, device, attempt_id, process_instance_id, command_runner=subprocess.run, timeout_seconds=15
+    *, platform, device, attempt_id, process_instance_id, command_runner=subprocess.run, timeout_seconds=15,
+    ios_container=None,
 ):
     """Read the frozen process-scoped audit file without exposing credential bytes."""
     parts = process_instance_id.split("/")
@@ -1027,15 +1040,10 @@ def read_live_native_events(
             raise OSError("owned Android native audit file is unavailable")
         return _native_events_from_bytes(result.stdout, process_instance_id=process_instance_id)
     if platform == "ios":
-        container = command_runner(
-            ["xcrun", "simctl", "get_app_container", device, "dev.nativecontract.demo.ios", "data"],
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
+        container = ios_container or query_ios_app_container(
+            device, command_runner=command_runner, timeout_seconds=timeout_seconds
         )
-        if container.returncode != 0 or not isinstance(container.stdout, str) or not container.stdout.strip():
-            raise OSError("owned iOS simulator app container is unavailable")
-        path = Path(container.stdout.strip()) / "Documents" / relative
+        path = Path(container) / "Documents" / relative
         try:
             return _native_events_from_bytes(path.read_bytes(), process_instance_id=process_instance_id)
         except OSError as exc:
@@ -1131,6 +1139,7 @@ class NativeProgressBridge:
         self.hook_status_seen = set()
         self.hook_arm_sequence_by_point = {}
         self.bootstrap_probe_command_refs = {}
+        self.ios_container_by_process = {}
 
     @staticmethod
     def _boolean(value):
@@ -1145,7 +1154,28 @@ class NativeProgressBridge:
             raise TimeoutError("native platform stage deadline exhausted")
         return min(maximum, remaining)
 
+    def _ios_container(self, process_id):
+        """Ask simctl once per app process: the app is not reinstalled while the process lives.
+
+        A query can take longer than 5 seconds on a loaded hosted runner, so it has its own
+        time limit instead of a share of the audit window.
+        """
+        if self.platform != "ios":
+            return None
+        if process_id not in self.ios_container_by_process:
+            for attempt in (1, 2):
+                try:
+                    self.ios_container_by_process[process_id] = query_ios_app_container(
+                        self.device, command_runner=self.command_runner, timeout_seconds=self._remaining_timeout(15)
+                    )
+                    break
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    if attempt == 2:
+                        raise TimeoutError(f"iOS app container was not found in 2 queries: {exc}") from exc
+        return self.ios_container_by_process[process_id]
+
     def _read_native_events_until(self, process_id, select, *, description):
+        ios_container = self._ios_container(process_id)
         started = time.monotonic()
         retry_deadline = started + 15
         if self.deadline is not None:
@@ -1164,9 +1194,8 @@ class NativeProgressBridge:
                     attempt_id=self.attempt_id,
                     process_instance_id=process_id,
                     command_runner=self.command_runner,
-                    # A hung simctl lookup must leave part of the unchanged
-                    # 15-second audit window for a fresh query.
-                    timeout_seconds=min(5 if self.platform == 'ios' else 15, remaining),
+                    timeout_seconds=min(15, remaining),
+                    ios_container=ios_container,
                 )
                 selected = select(events)
                 return selected
@@ -1330,6 +1359,7 @@ class NativeProgressBridge:
         ):
             raise ValueError("detached-effect wait has a mismatched frozen origin")
 
+        ios_container = self._ios_container(process_id)
         deadline = time.monotonic() + 60
         if self.deadline is not None:
             deadline = min(deadline, self.deadline)
@@ -1343,6 +1373,7 @@ class NativeProgressBridge:
                     process_instance_id=process_id,
                     command_runner=self.command_runner,
                     timeout_seconds=min(15, deadline - time.monotonic()),
+                    ios_container=ios_container,
                 )
                 last_read_error = None
             except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:

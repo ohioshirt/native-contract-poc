@@ -147,6 +147,7 @@ class ControlTraceProducerTests(unittest.TestCase):
                 ),
                 patch.object(controller, "_ios_terminate_app", fake_terminate),
                 patch.object(controller, "read_live_native_events", return_value=native_events),
+                patch.object(controller, "query_ios_app_container", return_value=ROOT),
             ):
                 result, trace, screenshots = controller._run_case(
                     platform="ios",

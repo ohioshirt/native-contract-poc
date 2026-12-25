@@ -935,7 +935,9 @@ class NativeStatusStreamTests(unittest.TestCase):
 
         fake_run = FakeRun()
         controller_events = []
-        with patch("integration.controller.read_live_native_events", return_value=events):
+        with patch("integration.controller.read_live_native_events", return_value=events), patch(
+            "integration.controller.query_ios_app_container", return_value=ROOT
+        ):
             bridge = controller.NativeProgressBridge(
                 platform="ios",
                 run=fake_run,

@@ -45,25 +45,42 @@ class NativeAuditRetryTests(unittest.TestCase):
             with patch.object(controller.time, 'monotonic', side_effect=lambda: clock[0]), \
                  patch.object(controller.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
                 if always_hangs:
-                    with self.assertRaisesRegex(TimeoutError, '15-second audit stable error window'):
+                    with self.assertRaisesRegex(TimeoutError, 'app container was not found in 2 queries'):
                         bridge._read_native_events_until(process_id, lambda events: events[-1]['kind'], description='slot')
                     result = None
                 else:
                     result = bridge._read_native_events_until(process_id, lambda events: events[-1]['kind'], description='slot')
+                    # Later reads of the same process reuse the container.
+                    queries = len(timeouts)
+                    bridge._read_native_events_until(process_id, lambda events: events[-1]['kind'], description='slot')
+                    self.assertEqual(len(timeouts), queries)
         return result, timeouts, clock[0]
 
-    def test_ios_container_timeout_leaves_time_for_a_fresh_query_within_audit_window(self):
+    def test_slow_ios_container_query_is_asked_again_outside_the_audit_window(self):
         result, timeouts, elapsed = self._ios_audit_after_container_timeout()
         self.assertEqual(result, 'slotIssued')
-        self.assertEqual(timeouts, [5, 5])
-        self.assertLess(elapsed, 15)
-
-    def test_ios_container_retries_cannot_extend_the_fifteen_second_audit_window(self):
-        _, timeouts, elapsed = self._ios_audit_after_container_timeout(always_hangs=True)
-        self.assertEqual(len(timeouts), 3)
-        self.assertEqual(timeouts[:2], [5, 5])
-        self.assertLess(timeouts[-1], 5)
+        self.assertEqual(timeouts, [15, 15])
         self.assertEqual(elapsed, 15)
+
+    def test_hanging_ios_container_query_stops_after_two_attempts(self):
+        _, timeouts, elapsed = self._ios_audit_after_container_timeout(always_hangs=True)
+        self.assertEqual(timeouts, [15, 15])
+        self.assertEqual(elapsed, 30)
+
+    def test_each_ios_process_asks_for_its_own_container(self):
+        calls = []
+
+        def runner(argv, **_kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout=f'/container-{len(calls)}\n', stderr='')
+
+        bridge = controller.NativeProgressBridge(
+            platform='ios', run=SimpleNamespace(), device='OWNED-UUID', attempt_id='attempt-01',
+            scenario={'id': 'APP-12-SAVED'}, variant=None, controller_events=[], observations=[],
+            process_artifact_directory=Path('.'), command_runner=runner,
+        )
+        found = [str(bridge._ios_container(f'attempt-01/APP-12-SAVED/{name}')) for name in ('p1', 'p1', 'p2')]
+        self.assertEqual(found, ['/container-1', '/container-1', '/container-2'])
 
     def test_release_requested_retries_a_torn_audit_before_selecting_slot(self):
         process_id = "attempt-01/APP-02/p1"
@@ -215,6 +232,7 @@ class BootstrapProbeProvenanceTests(unittest.TestCase):
                 observations=observations,
                 process_artifact_directory=Path(temporary),
             )
+            bridge.ios_container_by_process[process_id] = Path(temporary)
             requested = {
                 "scenarioId": "APP-12-SAVED",
                 "processInstanceId": process_id,
