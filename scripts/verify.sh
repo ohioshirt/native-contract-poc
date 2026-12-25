@@ -110,4 +110,13 @@ if [ -f "$MANAGED_OUT_DIR/.managed-evaluator-owned" ] && [ -f "$MANAGED_OUT_DIR/
   cat "$MANAGED_OUT_DIR/report.md" >> "$OUT_DIR/report.md"
 fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$OUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+# The job log must name the failed gates: a re-run deletes the uploaded evidence.
+for exit_file in "$OUT_DIR"/*.exit-code; do
+  code="$(cat "$exit_file")"
+  if [ "$code" != 0 ]; then
+    name="$(basename "$exit_file" .exit-code)"
+    printf '\n%s failed (exit %s)\n' "$name" "$code"
+    tail -n 40 "$OUT_DIR/$name.stdout.log" "$OUT_DIR/$name.stderr.log"
+  fi
+done >&2
 exit "$overall"
