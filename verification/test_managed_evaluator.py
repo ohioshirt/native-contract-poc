@@ -1,7 +1,9 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from verification import managed_api, managed_mutations, managed_tools, managed_verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +56,34 @@ class ManagedEvaluatorTests(unittest.TestCase):
     def test_gate_aggregation_never_passes_skips(self):
         for v in ('NOT_RUN','INCONCLUSIVE','INFRA_FAILURE','SEMANTIC_FAIL'):
             self.assertNotEqual(managed_verify.aggregate(['PASS',v]),'PASS')
+    def observe(self, outcomes):
+        """Run the gate against a harness whose nth run has the nth outcome."""
+        reports = {
+            'PASS': {'verdict':'PASS','histories':[{'verdict':'PASS'}]},
+            'missed': {'verdict':'INCONCLUSIVE','histories':[{'verdict':'PASS'},{'verdict':'INCONCLUSIVE','reason':managed_verify.NO_OVERLAP}]},
+            'budget': {'verdict':'INCONCLUSIVE','histories':[{'verdict':'INCONCLUSIVE','reason':'search budget exceeded'},{'verdict':'INCONCLUSIVE','reason':managed_verify.NO_OVERLAP}]},
+            'FAIL': {'verdict':'FAIL','histories':[{'verdict':'FAIL'},{'verdict':'INCONCLUSIVE','reason':managed_verify.NO_OVERLAP}]},
+            'invalid': {'verdict':'INVALID_HISTORY','reason':'x','histories':[]},
+        }
+        pauses = []
+        with tempfile.TemporaryDirectory() as d, patch.object(managed_verify,'check_document',side_effect=[reports[o] for o in outcomes]) as check:
+            stage = managed_verify.observe_history([sys.executable,'-c','print("{}")'],Path(d),Path(d),{},{},pause=pauses.append)
+            kept = sorted(p.parent.name for p in Path(d).glob('run-*/checker-report.json'))
+        self.assertEqual(check.call_count,stage['runs'])
+        self.assertEqual(len(pauses),stage['runs']-1)
+        return stage['verdict'],stage['runs'],kept
+    def test_missed_overlap_is_run_again_and_kept_as_evidence(self):
+        self.assertEqual(self.observe(['missed','missed','PASS']),('PASS',3,['run-01','run-02']))
+    def test_missed_overlap_is_still_inconclusive_after_the_last_run(self):
+        verdict,runs,kept = self.observe(['missed']*managed_verify.MAX_RUNS)
+        self.assertEqual((verdict,runs,len(kept)),('INCONCLUSIVE',managed_verify.MAX_RUNS,managed_verify.MAX_RUNS-1))
+    def test_every_other_verdict_is_final(self):
+        for outcome,verdict in (('FAIL','SEMANTIC_FAIL'),('invalid','SEMANTIC_FAIL'),('budget','INCONCLUSIVE')):
+            with self.subTest(outcome=outcome):
+                self.assertEqual(self.observe([outcome,'PASS']),(verdict,1,[]))
+                self.assertEqual(self.observe(['missed',outcome,'PASS']),(verdict,2,['run-01']))
+    def test_the_retried_reason_is_the_one_the_checker_reports(self):
+        self.assertIn(repr(managed_verify.NO_OVERLAP),(ROOT/'verification/linearizability.py').read_text())
     def test_exit_one_mutant_build_failure_not_semantic_detection(self):
         self.assertEqual(managed_mutations.classify(1,0,'FAIL'),'INFRA_FAILURE')
         self.assertEqual(managed_mutations.classify(0,1,'FAIL'),'INFRA_FAILURE')

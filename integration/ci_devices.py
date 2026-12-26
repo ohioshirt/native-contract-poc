@@ -7,12 +7,14 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import shutil
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -31,6 +33,8 @@ _SIMCTL_INVENTORY_TIMEOUT_SECONDS = 60
 _SIMCTL_INVENTORY_ATTEMPTS = 5
 # Commands that change a simulator are not repeated, so a slow hosted runner gets one long try.
 _SIMCTL_CHANGE_TIMEOUT_SECONDS = 180
+# A booted emulator has once had no route to the host for a whole run, so every case failed.
+_HOST_NETWORK_WAIT_SECONDS = 60
 _UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\Z")
 _AVD_NAME = re.compile(r"native_contract_[A-Za-z0-9_]{1,48}\Z")
 
@@ -413,6 +417,7 @@ class CiDeviceBootstrap:
         abi_row = self._run([str(adb), "-s", serial, "shell", "getprop", "ro.product.cpu.abi"], environment=avd_environment)
         if observed_name != name or api_row["stdout"].strip() != "35" or abi_row["stdout"].strip() != "x86_64":
             raise DeviceBootstrapError("booted Android emulator identity/API/ABI differs from the pinned AVD")
+        self._require_host_network(adb, serial, avd_environment)
         readiness_path = self.output / "android" / "readiness.json"
         readiness = {
             "classification": "READY",
@@ -430,6 +435,67 @@ class CiDeviceBootstrap:
         _write_json(readiness_path, readiness)
         resource["readinessEvidence"] = {"classification": "READY", "path": str(readiness_path.resolve())}
         return resource
+
+    def _guest_reaches_host(self, adb, serial, environment) -> bool:
+        """Whether the guest can deliver a one-time value to a loopback listener on this host."""
+        nonce = secrets.token_hex(16)
+        received = []
+
+        def serve(listener):
+            try:
+                connection, _ = listener.accept()
+                with connection:
+                    connection.settimeout(5)
+                    data = b""
+                    while len(data) <= len(nonce):
+                        chunk = connection.recv(64)
+                        if not chunk:
+                            break
+                        data += chunk
+                received.append(data.decode("ascii", "replace").strip())
+            except OSError:
+                pass
+
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            listener.settimeout(10)
+            server = threading.Thread(target=serve, args=(listener,), daemon=True)
+            server.start()
+            # nc ends when the listener closes the connection, or after 3 seconds without one.
+            command = f"echo {nonce} | nc -w 3 10.0.2.2 {listener.getsockname()[1]}"
+            try:
+                self._run([str(adb), "-s", serial, "shell", command], environment=environment, timeout_seconds=10, check=False)
+            except DeviceCommandTimeout:
+                pass
+            # nc's own connection, if any, is ahead of this one, which only ends the wait.
+            try:
+                socket.create_connection(listener.getsockname(), timeout=5).close()
+            except OSError:
+                pass
+            server.join()
+        return received == [nonce]
+
+    def _require_host_network(self, adb, serial, environment):
+        """Wait until the guest reaches the host, resetting the guest network once."""
+        for reset in (False, True):
+            if reset:
+                for state in ("enable", "disable"):
+                    try:
+                        self._run([str(adb), "-s", serial, "shell", "cmd", "connectivity", "airplane-mode", state],
+                                  environment=environment, check=False)
+                    except DeviceCommandTimeout:
+                        pass
+            wait_until = self.clock() + _HOST_NETWORK_WAIT_SECONDS
+            while self.clock() < wait_until:
+                if self._guest_reaches_host(adb, serial, environment):
+                    return
+                self.sleeper(min(2, self._remaining()))
+        # commands.json keeps this output, to show why the guest has no route.
+        for diagnostic in (["ip", "addr"], ["ip", "route", "show", "table", "all"], ["dumpsys", "connectivity", "--short"]):
+            try:
+                self._run([str(adb), "-s", serial, "shell", *diagnostic], environment=environment, check=False)
+            except DeviceCommandTimeout:
+                pass
+        raise DeviceBootstrapError("booted Android emulator cannot reach the host at 10.0.2.2")
 
     @staticmethod
     def _kill_process_group(pid):

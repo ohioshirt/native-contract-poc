@@ -88,6 +88,7 @@ class NativeLaunchFaultTests(unittest.TestCase):
                         patch.object(controller, "_copy_android_process_artifacts", return_value=([], f"{scenario['id']}/p1/native.jsonl", [])),
                         patch.object(controller, "_ios_terminate_app", return_value={"exitCode": 0}),
                         patch.object(controller, "_android_force_stop", return_value=[]),
+                        patch.object(controller, "_await_android_device") as await_device,
                         patch.object(controller, "check_trace", return_value={
                             "classification": "INCONCLUSIVE", "violations": [], "missingObservations": []
                         }),
@@ -112,6 +113,7 @@ class NativeLaunchFaultTests(unittest.TestCase):
                             command_runner=lambda *args, **kwargs: self.fail("unexpected native command"),
                         )
 
+                self.assertEqual(await_device.call_count, 1 if platform == "android" else 0)
                 runner_calls = [row for row in captured if row[0][0] != "/usr/bin/xcrun" or "xcresulttool" not in row[0]]
                 self.assertEqual(len(runner_calls), 1, scenario["id"])
                 argv, environment = runner_calls[0]
