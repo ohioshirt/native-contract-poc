@@ -1,6 +1,7 @@
 import json
 import hashlib
 import os
+import re
 import sys
 import threading
 from urllib.request import Request, urlopen
@@ -292,12 +293,59 @@ class PlatformControllerTests(unittest.TestCase):
         self.assertGreaterEqual(default, 60)
 
 
+class HeldReplyLimitTests(unittest.TestCase):
+    def test_device_runs_hold_longer_than_a_slow_runner_needs_and_the_app_waits_longer_still(self):
+        def constant(path, pattern):
+            values = re.findall(pattern, (ROOT / path).read_text())
+            self.assertEqual(len(values), 1, path)
+            return int(values[0].replace("_", ""))
+
+        ios = "apps/ios-demo/"
+        android = "apps/android-demo/app/src/"
+        for app_wait, app_maximum in (
+            (constant(ios + "NativeContractDemoUITests/ScenarioUITests.swift", r"let heldReplyTimeoutMillis = ([0-9_]+)"),
+             constant(ios + "NativeContractDemo/App/DemoEnvironment.swift", r"\(1\.\.\.([0-9_]+)\)\.contains\(timeout\)")),
+            (constant(android + "androidTest/java/nativecontract/demo/DemoTestRunner.kt", r"val HELD_REPLY_TIMEOUT_MILLIS = ([0-9_]+)"),
+             constant(android + "debug/java/nativecontract/demo/debug/DebugDemoApplication.kt", r"refreshTimeoutMillis in 1\.\.([0-9_]+)")),
+        ):
+            self.assertGreater(controller._HELD_REPLY_SECONDS, 129)
+            self.assertGreaterEqual(app_wait, (controller._HELD_REPLY_SECONDS + 15) * 1000)
+            self.assertLessEqual(app_wait, app_maximum)
+
+    def test_the_controller_passes_its_hold_limit_to_a_server_that_accepts_it(self):
+        from integration import server
+
+        started = []
+        with tempfile.TemporaryDirectory(prefix="hold-limit-") as directory:
+            run = object.__new__(controller.LoopbackRun)
+            run.process_handle = None
+            run.candidate = ROOT
+            run.server_root = Path(directory)
+            run.stdout_path, run.stderr_path = Path(directory, "out"), Path(directory, "err")
+
+            def process(argv, **kwargs):
+                started.append(argv)
+                raise OSError("not started")
+
+            run.process = process
+            with self.assertRaisesRegex(OSError, "not started"):
+                run.start()
+            with patch.object(server, "start_server", side_effect=OSError("stop")) as start, \
+                    patch("sys.stderr"), self.assertRaises(SystemExit):
+                server.main(started[0][3:])
+        self.assertEqual(start.call_args.kwargs, {"hold_timeout_seconds": controller._HELD_REPLY_SECONDS})
+
+
 class ValidationScopeTests(unittest.TestCase):
-    def _runtime_probe(self, hangs, *, version='18.2', status=0):
+    def _runtime_probe(self, hangs, *, version='18.2', status=0, xcode_hangs=0):
         timeouts = []
+        xcode_timeouts = self.xcode_timeouts = []
 
         def runner(argv, **kwargs):
             if argv == ['xcodebuild', '-version']:
+                xcode_timeouts.append(kwargs['timeout'])
+                if len(xcode_timeouts) <= xcode_hangs:
+                    raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
                 return subprocess.CompletedProcess(argv, 0, stdout='Xcode 16.2\nBuild version 16C5032a\n', stderr='')
             self.assertEqual(argv, ['xcrun', 'simctl', 'list', 'runtimes', '-j'])
             timeouts.append(kwargs['timeout'])
@@ -315,6 +363,17 @@ class ValidationScopeTests(unittest.TestCase):
         self.assertEqual(runtime['version'], '18.2')
         self.assertTrue(commands[1]['timedOut'])
         self.assertEqual(commands[-1]['exitCode'], 0)
+
+    def test_xcode_version_retries_a_timeout_and_stops_after_three(self):
+        runner, _ = self._runtime_probe(0, xcode_hangs=2)
+        commands, _ = controller._probe_ios_acceptance_runtime(ROOT, runner)
+        self.assertEqual(self.xcode_timeouts, [60, 60, 60])
+        self.assertEqual([row.get('timedOut', False) for row in commands], [True, True, False, False])
+
+        runner, _ = self._runtime_probe(0, xcode_hangs=3)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            controller._probe_ios_acceptance_runtime(ROOT, runner)
+        self.assertEqual(self.xcode_timeouts, [60, 60, 60])
 
     def test_runtime_inventory_stops_after_three_timeouts(self):
         runner, timeouts = self._runtime_probe(3)

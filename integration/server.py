@@ -353,9 +353,10 @@ def main(argv=None):
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--hold-seconds", type=float, default=HOLD_SECONDS, help="how long one reply may stay held")
     args = parser.parse_args(argv)
     try:
-        server = start_server(args.bind, args.port, args.output)
+        server = start_server(args.bind, args.port, args.output, hold_timeout_seconds=args.hold_seconds)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(server.ready_document, sort_keys=True), flush=True)
