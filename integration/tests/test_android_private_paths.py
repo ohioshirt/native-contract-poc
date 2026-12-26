@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from integration import controller
 
@@ -85,11 +86,17 @@ class AndroidPrivatePathTests(unittest.TestCase):
         native_path = f"{NATIVE_ROOT}/native-events.jsonl"
         screenshots = f"{NATIVE_ROOT}/screenshots"
         png_path = f"{screenshots}/view.png"
+        def size_then_bytes(path):
+            return [
+                ["adb", "-s", "emulator-5580", "shell", "run-as", PACKAGE, "stat", "-c", "%s", path],
+                ["adb", "-s", "emulator-5580", "exec-out", "run-as", PACKAGE, "cat", path],
+            ]
+
         expected_calls = [
-            ["adb", "-s", "emulator-5580", "exec-out", "run-as", PACKAGE, "cat", native_path],
-            ["adb", "-s", "emulator-5580", "exec-out", "run-as", PACKAGE, "cat", instrumentation_path],
+            *size_then_bytes(native_path),
+            *size_then_bytes(instrumentation_path),
             ["adb", "-s", "emulator-5580", "shell", "run-as", PACKAGE, "ls", "-A", screenshots],
-            ["adb", "-s", "emulator-5580", "exec-out", "run-as", PACKAGE, "cat", png_path],
+            *size_then_bytes(png_path),
         ]
         native_bytes = (json.dumps({
             "kind": "processStart",
@@ -112,6 +119,8 @@ class AndroidPrivatePathTests(unittest.TestCase):
                 stdout = png_bytes
             else:
                 raise AssertionError(f"unexpected Android private path: {argv[-1]}")
+            if "stat" in argv:
+                return subprocess.CompletedProcess(argv, 0, stdout=f"{len(stdout)}\n", stderr="")
             return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr=b"")
 
         with tempfile.TemporaryDirectory(dir=ROOT / "reports/standalone") as temporary:
@@ -126,6 +135,70 @@ class AndroidPrivatePathTests(unittest.TestCase):
         self.assertEqual(calls, expected_calls)
         self.assertEqual(events[0]["processInstanceId"], PROCESS_ID)
         self.assertEqual(screenshot_rows[0]["path"], "APP-02/p1/screenshots/view.png")
+
+    def read_with(self, replies):
+        """Read one file while adb answers from `replies`; returns the bytes and the commands used."""
+        calls = []
+
+        def run(argv, **kwargs):
+            verb = next(word for word in ("wait-for-device", "stat", "cat") if word in argv)
+            calls.append(verb)
+            if verb == "wait-for-device":
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            code, stdout, stderr = replies.pop(0)
+            return subprocess.CompletedProcess(argv, code, stdout=stdout, stderr=stderr)
+
+        data = controller._read_android_private_file("emulator-5580", f"{NATIVE_ROOT}/view.png", command_runner=run)
+        return data, calls
+
+    def test_android_read_repeats_a_transfer_that_adb_cut_short(self):
+        for cut in (b"", b"abc"):
+            with self.subTest(received=cut):
+                data, calls = self.read_with([(0, "6\n", ""), (0, cut, b""), (0, "6\n", ""), (0, b"abcdef", b"")])
+                self.assertEqual(data, b"abcdef")
+                self.assertEqual(calls, ["stat", "cat", "wait-for-device", "stat", "cat"])
+
+    def test_android_read_waits_out_an_offline_device(self):
+        data, calls = self.read_with([(1, "", "adb: device offline"), (0, "3\n", ""), (0, b"abc", b"")])
+        self.assertEqual(data, b"abc")
+        self.assertEqual(calls, ["stat", "wait-for-device", "stat", "cat"])
+
+    def test_android_read_separates_a_missing_file_from_a_lost_device(self):
+        data, calls = self.read_with([(1, "", "stat: 'view.png': No such file or directory")])
+        self.assertIsNone(data)
+        self.assertEqual(calls, ["stat"])
+        with self.assertRaisesRegex(OSError, "4 tries.*device offline"):
+            self.read_with([(1, "", "adb: device offline")] * 4)
+
+    def test_android_read_stays_within_the_stage_deadline(self):
+        now, limits = [100.0], []
+
+        def run(argv, **kwargs):
+            limits.append(kwargs["timeout"])
+            now[0] += kwargs["timeout"]
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        with patch.object(controller.time, "monotonic", lambda: now[0]), self.assertRaises(OSError):
+            controller._read_android_private_file(
+                "emulator-5580", f"{NATIVE_ROOT}/view.png", command_runner=run, deadline=120.0
+            )
+        self.assertEqual(limits[:2], [15, 5])
+        self.assertLess(now[0], 121)
+
+    def test_offline_device_is_not_an_empty_screenshot_directory(self):
+        event = json.dumps({"kind": "processStart", "processInstanceId": PROCESS_ID, "localSequence": 1}).encode()
+
+        def run(argv, **kwargs):
+            if "ls" in argv:
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="adb: device offline")
+            if "stat" in argv:
+                return subprocess.CompletedProcess(argv, 0, stdout=str(len(event)), stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout=event if "cat" in argv else "", stderr="")
+
+        with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(OSError, "device offline"):
+            controller._copy_android_process_artifacts(
+                "emulator-5580", "attempt-01", "APP-02", 1, Path(temporary), command_runner=run
+            )
 
     def test_missing_android_storage_namespace_is_unknown_not_absent(self):
         expected = ["adb", "-s", "emulator-5580", "shell", "run-as", PACKAGE, "ls", "-A", STORE_ROOT]

@@ -2587,31 +2587,88 @@ def _launch_rows(scenario):
     raise ValueError(f"scenario {scenario.get('id')} has no launch inventory")
 
 
-def _read_android_private_file(serial, relative, *, command_runner=subprocess.run):
+_ANDROID_READ_TRIES = 4
+
+
+def _await_android_device(serial, *, command_runner=subprocess.run, timeout_seconds=30):
+    """Wait for adb to reach the device again; the emulator can go offline for a moment."""
+    try:
+        result = command_runner(["adb", "-s", serial, "wait-for-device"], capture_output=True, text=True, timeout=timeout_seconds)
+    except subprocess.TimeoutExpired as exc:
+        raise OSError(f"Android device {serial} did not come back online in {timeout_seconds:.0f} seconds") from exc
+    if result.returncode != 0:
+        raise OSError(f"adb could not wait for Android device {serial}: {result.stderr.strip()}")
+
+
+def _android_private_query(serial, arguments, *, command_runner, timeout_seconds=15):
+    """Output of a read-only command as the app's user, or None when its path does not exist.
+
+    Any other failure is an adb or device problem, never evidence that the path is absent.
+    """
+    argv = ["adb", "-s", serial, "shell", "run-as", "dev.nativecontract.demo.android", *arguments]
+    result = command_runner(argv, capture_output=True, text=True, timeout=timeout_seconds)
+    if result.returncode == 0:
+        return result.stdout
+    if result.returncode == 1 and "No such file or directory" in result.stderr:
+        return None
+    raise OSError(f"Android {arguments[0]} failed with exit {result.returncode}: {result.stderr.strip()}")
+
+
+def _retry_android_read(serial, read, *, command_runner, deadline=None):
+    """Repeat a read of finished evidence while adb drops the connection.
+
+    `read` takes a function that caps a time limit at what is left of the stage, so that
+    a stage near its end still writes its report.
+    """
+    def limit(seconds):
+        return seconds if deadline is None else min(seconds, _remaining_seconds(deadline))
+
+    for attempt in range(1, _ANDROID_READ_TRIES + 1):
+        try:
+            if attempt > 1:
+                _await_android_device(serial, command_runner=command_runner, timeout_seconds=limit(30))
+            return read(limit)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            progress.event("android-read-retry", attempt=attempt, detail=exc)
+            failure = exc
+    raise OSError(f"Android evidence could not be read in {_ANDROID_READ_TRIES} tries: {failure}") from failure
+
+
+def _read_android_private_file(serial, relative, *, command_runner=subprocess.run, deadline=None):
     if (
         not isinstance(relative, str) or relative.startswith("/")
         or ".." in Path(relative).parts or not relative.startswith("no_backup/")
     ):
         raise ValueError("Android private-file path is not a safe relative path")
     argv = ["adb", "-s", serial, "exec-out", "run-as", "dev.nativecontract.demo.android", "cat", relative]
-    result = command_runner(argv, capture_output=True, text=False, timeout=15)
-    if result.returncode != 0:
-        return None
-    if not isinstance(result.stdout, bytes):
-        raise ValueError("Android file capture did not return bytes")
-    return result.stdout
+
+    def read(limit):
+        size = _android_private_query(serial, ["stat", "-c", "%s", relative], command_runner=command_runner, timeout_seconds=limit(15))
+        if size is None:
+            return None
+        if not size.strip().isdecimal():
+            raise OSError("adb returned no file size")
+        result = command_runner(argv, capture_output=True, text=False, timeout=limit(15))
+        if not isinstance(result.stdout, bytes):
+            raise ValueError("Android file capture did not return bytes")
+        # exec-out exits 0 with part of the file, or none of it, when the connection drops.
+        if result.returncode != 0 or len(result.stdout) != int(size):
+            raise OSError(f"adb returned {len(result.stdout)} of {int(size)} bytes with exit {result.returncode}")
+        return result.stdout
+
+    return _retry_android_read(serial, read, command_runner=command_runner, deadline=deadline)
 
 
-def _copy_android_process_artifacts(serial, attempt_id, scenario_id, ordinal, case_root, *, command_runner=subprocess.run):
+def _copy_android_process_artifacts(serial, attempt_id, scenario_id, ordinal, case_root, *, command_runner=subprocess.run, deadline=None):
     process_id = android_process_instance_id(attempt_id, scenario_id, ordinal)
     relative_dir = f"no_backup/native-harness/{attempt_id}/{scenario_id}/p{ordinal}"
-    raw_events = _read_android_private_file(serial, f"{relative_dir}/native-events.jsonl", command_runner=command_runner)
+    raw_events = _read_android_private_file(serial, f"{relative_dir}/native-events.jsonl", command_runner=command_runner, deadline=deadline)
     events = _native_events_from_bytes(raw_events, process_instance_id=process_id)
     events_relative = Path(scenario_id) / f"p{ordinal}" / "native.jsonl"
     event_path = Path(case_root) / events_relative
     event_path.parent.mkdir(parents=True, exist_ok=True)
     event_path.write_text("".join(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n" for event in events))
-    instrumentation = _read_android_private_file(serial, f"{relative_dir}/instrumentation-evidence.jsonl", command_runner=command_runner)
+    instrumentation = _read_android_private_file(serial, f"{relative_dir}/instrumentation-evidence.jsonl", command_runner=command_runner, deadline=deadline)
     if instrumentation is not None:
         text = instrumentation.decode("utf-8", errors="strict")
         if _SENSITIVE_TEXT.search(text):
@@ -2620,23 +2677,25 @@ def _copy_android_process_artifacts(serial, attempt_id, scenario_id, ordinal, ca
         evidence_path.parent.mkdir(parents=True, exist_ok=True)
         evidence_path.write_bytes(instrumentation)
     screenshot_dir = f"{relative_dir}/screenshots"
-    listing_argv = ["adb", "-s", serial, "shell", "run-as", "dev.nativecontract.demo.android", "ls", "-A", screenshot_dir]
-    listing = command_runner(listing_argv, capture_output=True, text=True, timeout=15)
+    listing = _retry_android_read(
+        serial,
+        lambda limit: _android_private_query(serial, ["ls", "-A", screenshot_dir], command_runner=command_runner, timeout_seconds=limit(15)),
+        command_runner=command_runner,
+        deadline=deadline,
+    )
     screenshots = []
-    if listing.returncode == 0:
-        for filename in listing.stdout.splitlines():
+    if listing is not None:
+        for filename in listing.splitlines():
             filename = filename.strip()
             if re.fullmatch(r"[A-Za-z0-9_.-]{1,160}\.png", filename) is None:
                 raise ValueError("Android screenshot directory contains an invalid filename")
-            raw = _read_android_private_file(serial, f"{screenshot_dir}/{filename}", command_runner=command_runner)
+            raw = _read_android_private_file(serial, f"{screenshot_dir}/{filename}", command_runner=command_runner, deadline=deadline)
             if not raw or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
                 raise ValueError("Android screenshot is missing or malformed")
             target = Path(case_root) / Path(scenario_id) / f"p{ordinal}" / "screenshots" / filename
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
             screenshots.append({"path": (Path(scenario_id) / f"p{ordinal}" / "screenshots" / filename).as_posix(), "sha256": hashlib.sha256(raw).hexdigest()})
-    elif listing.returncode not in {1}:
-        raise OSError("Android screenshot directory cannot be read")
     return events, events_relative.as_posix(), screenshots
 
 
@@ -3205,6 +3264,10 @@ def _run_case(
             progress.event("launch-runner-start", scenario=scenario_id, variant=variant_id, launch=ordinal)
             runner_started = time.monotonic()
             try:
+                if platform == "android":
+                    # A launch on an offline device fails at once and leaves no evidence.
+                    _await_android_device(device, command_runner=command_runner,
+                                          timeout_seconds=min(30, _remaining_seconds(deadline)))
                 runner_result = run_streaming_command(
                     argv,
                     cwd=candidate,
@@ -3233,7 +3296,7 @@ def _run_case(
             try:
                 if platform == "android":
                     process_events, native_relative, screenshots = _copy_android_process_artifacts(
-                        device, attempt_id, scenario_id, ordinal, case_root, command_runner=command_runner
+                        device, attempt_id, scenario_id, ordinal, case_root, command_runner=command_runner, deadline=deadline
                     )
                 else:
                     process_events, native_relative, screenshots = _copy_ios_process_artifacts(

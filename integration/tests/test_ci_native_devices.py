@@ -1,4 +1,5 @@
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import json
@@ -35,6 +36,9 @@ class FakeNativeTools:
         self.timeouts = []
         self.inventory_hangs = 0
         self.runtime_hangs = 0
+        # How many probes fail before the guest reaches the host; None means it never does.
+        self.unreachable_probes = 0
+        self.wrong_nonce = False
 
     def run(self, argv, **kwargs):
         self.argv.append(list(argv))
@@ -92,6 +96,16 @@ class FakeNativeTools:
                     "ro.build.version.sdk": "35\n",
                     "ro.product.cpu.abi": "x86_64\n",
                 }[prop]
+            elif " | nc -w 3 10.0.2.2 " in argv[-1]:
+                if self.unreachable_probes is None or self.unreachable_probes > 0:
+                    if self.unreachable_probes:
+                        self.unreachable_probes -= 1
+                    return subprocess.CompletedProcess(argv, 1, "", "nc: connect: Network is unreachable\n")
+                nonce = "someone-else" if self.wrong_nonce else argv[-1].split()[1]
+                with socket.create_connection(("127.0.0.1", int(argv[-1].split()[-1])), timeout=5) as guest:
+                    guest.sendall(nonce.encode() + b"\n")
+            elif "airplane-mode" in argv or argv[4:5] in (["ip"], ["dumpsys"]):
+                pass
             else:
                 raise AssertionError(f"unexpected adb command {argv}")
         elif argv[0] == "ps":
@@ -375,6 +389,50 @@ class CiNativeDeviceCliTests(unittest.TestCase):
 
         self.assertTrue(tools.device_deleted)
 
+    def require_host_network(self, tools):
+        """Run the check on a fake clock that also advances one second per probe."""
+        now = [0.0]
+
+        def run(argv, **kwargs):
+            now[0] += 1
+            return tools.run(argv, **kwargs)
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with tempfile.TemporaryDirectory(prefix="ci-android-network-") as directory:
+            manager = CiDeviceBootstrap(
+                output=Path(directory) / "android", run_id="workflow-123-1", platform="android", host_platform="linux",
+                environment={}, runner=run, popen=tools.popen, clock=lambda: now[0], sleeper=sleep,
+            )
+            manager.deadline = 900
+            manager._require_host_network("adb", "emulator-5580", {})
+        return tools.argv
+
+    def test_android_network_check_passes_once_the_guest_reaches_the_host(self):
+        tools = FakeNativeTools()
+        tools.unreachable_probes = 2
+        argv = self.require_host_network(tools)
+        self.assertEqual(len(argv), 3)
+        self.assertFalse(any("airplane-mode" in row for row in argv))
+
+    def test_android_network_is_reset_once_then_reported(self):
+        for wrong_nonce, unreachable in ((False, None), (True, 0)):
+            with self.subTest(wrong_nonce=wrong_nonce):
+                tools = FakeNativeTools()
+                tools.wrong_nonce, tools.unreachable_probes = wrong_nonce, unreachable
+                with self.assertRaisesRegex(DeviceBootstrapError, "cannot reach the host"):
+                    self.require_host_network(tools)
+                self.assertEqual([row[-1] for row in tools.argv if "airplane-mode" in row], ["enable", "disable"])
+                self.assertEqual(tools.argv[-1][4], "dumpsys")
+
+    def test_android_network_reset_can_restore_the_route(self):
+        tools = FakeNativeTools()
+        tools.unreachable_probes = 21
+        argv = self.require_host_network(tools)
+        self.assertEqual(sum("airplane-mode" in row for row in argv), 2)
+        self.assertIn("nc -w 3", argv[-1][-1])
+
     def test_android_prepare_verifies_own_avd_serial_api_and_abi(self):
         tools = FakeNativeTools()
         with tempfile.TemporaryDirectory(prefix="ci-android-bootstrap-") as directory:
@@ -419,6 +477,7 @@ class CiNativeDeviceCliTests(unittest.TestCase):
             self.assertEqual(evidence["imagePackage"], "system-images;android-35;google_apis;x86_64")
             self.assertEqual(evidence["imageRevision"], "9.0.0")
             self.assertEqual(evidence["abi"], "x86_64")
+            self.assertEqual(sum("nc -w 3 10.0.2.2" in row[-1] for row in tools.argv), 1)
             self.assertIn("ANDROID_SERIAL=emulator-5580", env_file.read_text())
             self.assertIn(f"ANDROID_AVD_HOME={evidence['avdHome']}", env_file.read_text())
 
