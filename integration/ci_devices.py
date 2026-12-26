@@ -31,6 +31,9 @@ _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}\Z")
 # while a fresh invocation succeeds, so each attempt is bounded and retried.
 _SIMCTL_INVENTORY_TIMEOUT_SECONDS = 60
 _SIMCTL_INVENTORY_ATTEMPTS = 5
+# `xcodebuild -version` only reads and has also hung on hosted runners.
+_XCODE_VERSION_TIMEOUT_SECONDS = 60
+_XCODE_VERSION_ATTEMPTS = 3
 # Commands that change a simulator are not repeated, so a slow hosted runner gets one long try.
 _SIMCTL_CHANGE_TIMEOUT_SECONDS = 180
 # A booted emulator has once had no route to the host for a whole run, so every case failed.
@@ -196,13 +199,18 @@ class CiDeviceBootstrap:
             raise DeviceBootstrapError(f"owned device command failed with exit {completed.returncode}: {argv[0]}")
         return row
 
-    def _simctl_inventory(self, kind="devices"):
-        for attempt in range(1, _SIMCTL_INVENTORY_ATTEMPTS + 1):
+    def _run_read_only(self, argv, *, timeout_seconds, attempts):
+        """Repeat a command that changes nothing when it does not answer in time."""
+        for attempt in range(1, attempts + 1):
             try:
-                return self._run(["xcrun", "simctl", "list", kind, "--json"], timeout_seconds=_SIMCTL_INVENTORY_TIMEOUT_SECONDS)
+                return self._run(argv, timeout_seconds=timeout_seconds)
             except DeviceCommandTimeout:
-                if attempt == _SIMCTL_INVENTORY_ATTEMPTS:
+                if attempt == attempts:
                     raise
+
+    def _simctl_inventory(self, kind="devices"):
+        return self._run_read_only(["xcrun", "simctl", "list", kind, "--json"],
+                                   timeout_seconds=_SIMCTL_INVENTORY_TIMEOUT_SECONDS, attempts=_SIMCTL_INVENTORY_ATTEMPTS)
 
     def _save_ownership(self):
         _write_json(self.output / "ownership.json", {
@@ -271,7 +279,8 @@ class CiDeviceBootstrap:
             handle.writelines(lines)
 
     def _prepare_ios(self) -> dict:
-        version = self._run(["xcodebuild", "-version"])["stdout"]
+        version = self._run_read_only(["xcodebuild", "-version"], timeout_seconds=_XCODE_VERSION_TIMEOUT_SECONDS,
+                                      attempts=_XCODE_VERSION_ATTEMPTS)["stdout"]
         if re.search(r"(?m)^Xcode 16\.2$", version) is None:
             raise DeviceBootstrapError("iOS owned simulator requires Xcode 16.2")
         runtime_doc = json.loads(self._simctl_inventory("runtimes")["stdout"])

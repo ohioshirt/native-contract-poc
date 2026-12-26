@@ -508,6 +508,7 @@ class LoopbackRun:
         argv = [
             sys.executable, "-m", "integration.server",
             "--bind", "127.0.0.1", "--port", "0", "--output", str(self.server_root),
+            "--hold-seconds", str(_HELD_REPLY_SECONDS),
         ]
         environment = os.environ.copy()
         environment["PYTHONPATH"] = str(self.candidate)
@@ -904,6 +905,10 @@ def _release_outcome(command, variant):
 # The app records the slot before it sends the request, and a loaded hosted runner can take
 # more than 10 seconds to deliver it. This stays below the 45 seconds the UI test waits.
 _DELIVERY_RELEASE_SECONDS = 30
+# APP-04 and CTRL-N1-NEW-LOGIN hold one reply across a logout, a second login and a probe. Hosted
+# runners have needed up to 129 seconds for that. The device runners give the app 270 seconds
+# (heldReplyTimeoutMillis, HELD_REPLY_TIMEOUT_MILLIS), so the server still ends an abandoned hold first.
+_HELD_REPLY_SECONDS = 240
 
 
 def release_pending_delivery(
@@ -2809,16 +2814,16 @@ def _probe_ios_acceptance_runtime(candidate, command_runner, *, validation_scope
     scope = _toolchain_scope(candidate, validation_scope)
 
     def invoke(argv):
-        runtime_inventory = argv == ['xcrun', 'simctl', 'list', 'runtimes', '-j']
-        attempts = 3 if runtime_inventory else 1
-        timeout = 60 if runtime_inventory else 30
+        # Both commands only read, and hosted runners sometimes never answer the first call.
+        attempts = 3
+        timeout = 60
         for attempt in range(attempts):
             try:
                 result = command_runner(argv, cwd=candidate, capture_output=True, text=True, timeout=timeout)
                 break
             except subprocess.TimeoutExpired:
                 commands.append({'argv': argv, 'exitCode': None, 'stdout': '',
-                                 'stderr': 'runtime inventory timed out', 'timedOut': True,
+                                 'stderr': 'command timed out', 'timedOut': True,
                                  'timeoutSeconds': timeout})
                 if attempt == attempts - 1:
                     raise
