@@ -107,7 +107,8 @@ Swift/Kotlin担当の独立性は別コンテキストと指示で確保しま�
 |---|---|
 | SwiftPM / Gradle build・unit test | [v1ローカル](docs/experiments/v1-evidence.md)、[v2ローカル](docs/experiments/v2-evidence.md)、[最終基盤](docs/experiments/final-hardened-evidence.md) |
 | 全シナリオ（v4まで781、v5は1,555）、両ContractとDifferential | 各版の実測ログにPASSとシナリオ数を記録 |
-| Mutation A/B/C | 両版で期待行列を実測。CはContract FAIL/FAIL、Differential PASS |
+| Mutation A/B/C | v1・v2で期待行列を実測。CはContract FAIL/FAIL、Differential PASS |
+| Mutation D/E/F（v5で追加） | [mainのverify](https://github.com/ohioshirt/native-contract-poc/actions/runs/51833823282)で期待行列を実測。FはContract FAIL/FAIL、Differential PASS |
 | hosted CI | [v1成功Run](https://github.com/ohioshirt/native-contract-poc/actions/runs/37883044062)、[実Artifact証拠](docs/experiments/v1-ci-evidence.md)。[v2成功Run](https://github.com/ohioshirt/native-contract-poc/actions/runs/37883776577)、[実Artifact証拠](docs/experiments/v2-ci-evidence.md)。現行mainの結果は上記workflow/badge参照 |
 | 仕様変更自動追従 | [Phase6の変更・比較記録](docs/experiments/change-comparison.md) |
 | 人間によるソース比較なし | 独立Luna実装、AI品質確認、仕様oracleを使用。人間は目的・制約・GitHub接続先のみ提示 |
@@ -152,7 +153,7 @@ v3ではRefreshing中のLogoutを無視しました。v4以降は相関を無効
 
 SwiftPM/Maven配布前には公開API互換性、実機統合、バージョン管理、署名と依存供給網を検討します。Correlation PoCは資格情報の置換、実際のrequest cancellation、並列呼び出し安全性、任意長の native trace refinement を保証しません。
 
-## Managed ownership and completed histories (v4)
+## Managed ownership and completed histories (v4 and later)
 
 ManagedAsyncSession owns one low-level session through a Swift actor or a Kotlin private monitor. Both handle and snapshot share that serialization boundary. Responses accept an immutable RefreshRequest emitted by a refresh effect. A retained reference owner distinguishes legitimate tokens with the same numeric ID; a foreign token yields ForeignRequest and preserves the full snapshot. There is no public token construction, copy, restore or seed mutation. This claim covers ordinary external source clients, excluding reflection/unsafe/runtime attacks. Low-level AsyncSession still requires caller serialization and correct routing; Swift value copies are not one continuing managed history.
 
