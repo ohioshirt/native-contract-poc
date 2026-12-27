@@ -33,6 +33,10 @@ private func storeFaultAppliesToCommand(
         (fault.hasPrefix("clear") && isLogoutCommand(command))
 }
 
+/// The app's request timeout when the scenario declares none. The controller's server holds a reply
+/// for at most 240 seconds, and the app's own 75 seconds are too short for a held reply on a slow runner.
+private let heldReplyTimeoutMillis = 270_000
+
 /// The server never answers this delivery; the app's own timeout completes it, possibly
 /// before the harness has observed the preceding Expire.
 private func isClientTimeoutDelivery(_ command: String) -> Bool {
@@ -251,7 +255,7 @@ private struct ScenarioLaunchConfiguration {
         if let armPoint { arguments += ["--arm", armPoint] }
         if let armTarget { arguments += ["--arm-target", armTarget] }
         if let storeFault { arguments += ["--store-fault", storeFault] }
-        if let refreshTimeoutMillis { arguments += ["--refresh-timeout-millis", String(refreshTimeoutMillis)] }
+        arguments += ["--refresh-timeout-millis", String(refreshTimeoutMillis ?? heldReplyTimeoutMillis)]
         return arguments
     }
 
@@ -979,7 +983,8 @@ final class ScenarioUITests: XCTestCase {
 
         environment["NATIVE_CONTRACT_CANCEL_MODE"] = "disabled"
         XCTAssertNoThrow(try ScenarioLaunchConfiguration(environment: environment))
-        XCTAssertFalse(try ScenarioLaunchConfiguration(environment: environment).appLaunchArguments.contains("--refresh-timeout-millis"))
+        let defaultArguments = try ScenarioLaunchConfiguration(environment: environment).appLaunchArguments
+        XCTAssertEqual(Array(defaultArguments.suffix(2)), ["--refresh-timeout-millis", "270000"])
 
         environment["NATIVE_CONTRACT_REFRESH_TIMEOUT_MILLIS"] = "5000"
         let arguments = try ScenarioLaunchConfiguration(environment: environment).appLaunchArguments

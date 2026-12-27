@@ -35,10 +35,16 @@ data class TestLaunchConfig(
         armPoint?.let { put("armPoint", it) }
         armTarget?.let { put("armTarget", it) }
         storeFault?.let { put("storeFault", it) }
-        refreshTimeoutMillis?.let { put("refreshTimeoutMillis", it.toString()) }
+        put("refreshTimeoutMillis", (refreshTimeoutMillis ?: HELD_REPLY_TIMEOUT_MILLIS).toString())
     }
 
     companion object {
+        /**
+         * The app's request timeout when the scenario declares none. The controller's server holds a reply
+         * for at most 240 seconds, and the app's own 75 seconds are too short for a held reply on a slow runner.
+         */
+        private const val HELD_REPLY_TIMEOUT_MILLIS = 270_000
+
         private val required = setOf(
             "scenarioId", "runId", "processInstanceId", "launchOrdinal", "baseUrl", "scenarioPhase", "cancelMode",
             "scenarioInventorySha256", "controlInventorySha256",

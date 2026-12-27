@@ -60,7 +60,7 @@ struct DemoLaunchParameters {
         }
         let refreshTimeoutMillis: Int
         if let rawTimeout = values["--refresh-timeout-millis"] {
-            guard let timeout = Int(rawTimeout), (1...60_000).contains(timeout), String(timeout) == rawTimeout else {
+            guard let timeout = Int(rawTimeout), (1...300_000).contains(timeout), String(timeout) == rawTimeout else {
                 throw DemoLaunchError.invalidArguments
             }
             refreshTimeoutMillis = timeout

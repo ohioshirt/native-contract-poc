@@ -649,11 +649,11 @@ final class CoordinatorTests: XCTestCase {
 
     func testLaunchRefreshTimeoutDefaultsTo75SecondsAndRejectsInvalidValues() throws {
         XCTAssertEqual(try DemoLaunchParameters.load(arguments: ["NativeContractDemo"]).refreshTimeoutMillis, 75_000)
-        for value in [1, 5_000, 60_000] {
+        for value in [1, 5_000, 300_000] {
             let launch = try DemoLaunchParameters.load(arguments: ["NativeContractDemo", "--refresh-timeout-millis", String(value)])
             XCTAssertEqual(launch.refreshTimeoutMillis, value)
         }
-        for value in ["", "0", "-1", "60001", "5s", "1.5", "+5", "05"] {
+        for value in ["", "0", "-1", "300001", "5s", "1.5", "+5", "05"] {
             XCTAssertThrowsError(try DemoLaunchParameters.load(arguments: ["NativeContractDemo", "--refresh-timeout-millis", value]), value)
         }
     }

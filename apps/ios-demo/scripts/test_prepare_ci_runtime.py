@@ -49,6 +49,18 @@ class RuntimeFailureTests(unittest.TestCase):
    self.assertEqual(result['classification'],'INFRA_FAILURE')
    self.assertTrue(result['commands'][0]['timedOut'])
    self.assertEqual((Path(directory)/'command-1.stdout.log').read_text(),'partial output')
+ def test_xcode_version_retries_a_timeout_and_stops_after_three(self):
+  for hangs,expected in [(2,'PASS'),(3,'INFRA_FAILURE')]:
+   limits=[]
+   def runner(argv,remaining):
+    if argv!=['xcodebuild','-version']:
+     return subprocess.CompletedProcess(argv,0,RuntimeAcquisitionTests().inventory(),'')
+    limits.append(remaining)
+    if len(limits)<=hangs: raise subprocess.TimeoutExpired(argv,remaining)
+    return subprocess.CompletedProcess(argv,0,'Xcode 16.2\n','')
+   with self.subTest(hangs=hangs),tempfile.TemporaryDirectory() as directory:
+    self.assertEqual(gate.prepare(Path(directory),runner,600)['classification'],expected)
+    self.assertEqual(limits,[60,60,60])
  def test_nonzero_xcode_is_infra_and_never_downloads(self):
   calls=[]
   def runner(argv,remaining):

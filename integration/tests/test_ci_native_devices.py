@@ -36,6 +36,7 @@ class FakeNativeTools:
         self.timeouts = []
         self.inventory_hangs = 0
         self.runtime_hangs = 0
+        self.xcode_hangs = 0
         # How many probes fail before the guest reaches the host; None means it never does.
         self.unreachable_probes = 0
         self.wrong_nonce = False
@@ -48,6 +49,9 @@ class FakeNativeTools:
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
         if argv[:4] == ["xcrun", "simctl", "list", "runtimes"] and self.runtime_hangs:
             self.runtime_hangs -= 1
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        if argv[:2] == ["xcodebuild", "-version"] and self.xcode_hangs:
+            self.xcode_hangs -= 1
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
         stdout = ""
         if argv[:2] == ["xcodebuild", "-version"]:
@@ -362,6 +366,19 @@ class CiNativeDeviceCliTests(unittest.TestCase):
             limits.setdefault(argv[2], []).append(timeout) if argv[0] == "xcrun" else None
         self.assertEqual(limits["list"][:3], [60, 60, 60])
         self.assertEqual([limits[name] for name in ("create", "boot", "shutdown", "delete")], [[180]] * 4)
+
+    def test_xcode_version_retries_a_timeout_and_stops_after_three(self):
+        for hangs in (2, 3):
+            tools = FakeNativeTools()
+            tools.xcode_hangs = hangs
+            with self.subTest(hangs=hangs), tempfile.TemporaryDirectory(prefix="ci-ios-xcode-") as directory:
+                manager = self._ios_manager(tools, directory)
+                if hangs == 2:
+                    self.assertEqual(manager.prepare()["classification"], "READY")
+                else:
+                    with self.assertRaisesRegex(DeviceBootstrapError, "timed out after 60s: xcodebuild -version"):
+                        manager.prepare()
+                self.assertEqual([timeout for argv, timeout in tools.timeouts if argv[0] == "xcodebuild"], [60, 60, 60])
 
     def test_a_timed_out_command_is_named(self):
         tools = FakeNativeTools()

@@ -45,7 +45,7 @@ def prepare(output, runner=run_command, timeout_seconds=600):
               'expectedXcode': '16.2', 'expectedRuntime': '18.2'}
     deadline = time.monotonic() + timeout_seconds
 
-    def invoke(argv):
+    def invoke(argv, limit=None):
         ordinal = len(result['commands']) + 1
         row = {'argv': argv, 'stdout': f'command-{ordinal}.stdout.log',
                'stderr': f'command-{ordinal}.stderr.log'}
@@ -54,7 +54,7 @@ def prepare(output, runner=run_command, timeout_seconds=600):
         if remaining <= 0:
             raise TimeoutError('runtime gate deadline exhausted')
         try:
-            completed = runner(argv, remaining)
+            completed = runner(argv, remaining if limit is None else min(limit, remaining))
         except subprocess.TimeoutExpired as exc:
             row['timedOut'] = True
             for key, value in [('stdout', exc.output), ('stderr', exc.stderr)]:
@@ -67,8 +67,17 @@ def prepare(output, runner=run_command, timeout_seconds=600):
             raise RuntimeError('runtime gate command failed')
         return completed.stdout
 
+    def xcode_version():
+        # It only reads, and hosted runners sometimes never answer the first call.
+        for attempt in range(1, 4):
+            try:
+                return invoke(['xcodebuild', '-version'], limit=60)
+            except TimeoutError:
+                if attempt == 3:
+                    raise
+
     try:
-        version = invoke(['xcodebuild', '-version'])
+        version = xcode_version()
         if version.splitlines()[0:1] != ['Xcode 16.2']:
             raise RuntimeError('selected Xcode does not match 16.2')
         result['observedXcode'] = version.strip()

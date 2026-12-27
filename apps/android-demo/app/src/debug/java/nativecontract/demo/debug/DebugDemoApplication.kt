@@ -134,7 +134,7 @@ class DebugDemoApplication : DemoApplication(), DebugScenarioControlProvider {
                 val armTarget = config["armTarget"]?.let { raw -> HookTarget.entries.single { it.wireValue == raw } }
                 val storeFault = config["storeFault"]?.let { raw -> StoreFaultKind.entries.single { it.wireValue == raw } }
                 val refreshTimeoutMillis = config["refreshTimeoutMillis"]?.toInt()
-                require(refreshTimeoutMillis == null || refreshTimeoutMillis in 1..60_000) { "refreshTimeoutMillis is outside the frozen range" }
+                require(refreshTimeoutMillis == null || refreshTimeoutMillis in 1..300_000) { "refreshTimeoutMillis is outside the frozen range" }
                 return DebugLaunch(
                     ProcessContext(processInstanceId, ordinal, attemptId, scenarioId),
                     config.getValue("runId"), baseUrl, cancelMode == "enabled", armPoint, armTarget, storeFault,

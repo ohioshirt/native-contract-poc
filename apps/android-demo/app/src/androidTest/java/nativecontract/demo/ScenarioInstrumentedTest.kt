@@ -598,7 +598,7 @@ class ScenarioInstrumentedTest {
             refreshTimeoutMillis?.let { putString("refreshTimeoutMillis", it) }
         }
 
-        assertFalse("refreshTimeoutMillis" in TestLaunchConfig.from(arguments(null)).asMap())
+        assertEquals("270000", TestLaunchConfig.from(arguments(null)).asMap()["refreshTimeoutMillis"])
         for (value in listOf("1", "5000", "60000")) {
             assertEquals(value, TestLaunchConfig.from(arguments(value)).asMap()["refreshTimeoutMillis"])
         }
