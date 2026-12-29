@@ -61,6 +61,27 @@ class RuntimeFailureTests(unittest.TestCase):
    with self.subTest(hangs=hangs),tempfile.TemporaryDirectory() as directory:
     self.assertEqual(gate.prepare(Path(directory),runner,600)['classification'],expected)
     self.assertEqual(limits,[60,60,60])
+ def download_gate(self,failures,timeout_seconds=600,hang=False):
+  download=['xcodebuild','-downloadPlatform','iOS','-buildVersion','18.2']
+  downloads,pauses=[],[]
+  def runner(argv,remaining):
+   if argv==['xcodebuild','-version']: return subprocess.CompletedProcess(argv,0,'Xcode 16.2\n','')
+   if argv==download:
+    downloads.append(argv)
+    if hang: raise subprocess.TimeoutExpired(argv,remaining)
+    return subprocess.CompletedProcess(argv,70 if len(downloads)<=failures else 0,'','Download failed.')
+   return subprocess.CompletedProcess(argv,0,RuntimeAcquisitionTests().inventory(len(downloads)>failures),'')
+  with tempfile.TemporaryDirectory() as directory:
+   result=gate.prepare(Path(directory),runner,timeout_seconds,pause=pauses.append)
+   logs=[(Path(directory)/row['stderr']).read_text() for row in result['commands'] if row['argv']==download]
+  return result['classification'],len(downloads),len(pauses),logs
+ def test_failed_download_is_retried_and_stops_after_three(self):
+  self.assertEqual(self.download_gate(0)[:3],('PASS',1,0))
+  self.assertEqual(self.download_gate(2)[:3],('PASS',3,2))
+  self.assertEqual(self.download_gate(3),('INFRA_FAILURE',3,2,['Download failed.']*3))
+ def test_download_is_not_retried_without_time_left_or_after_a_timeout(self):
+  self.assertEqual(self.download_gate(2,timeout_seconds=5)[:3],('INFRA_FAILURE',1,0))
+  self.assertEqual(self.download_gate(0,hang=True)[:3],('INFRA_FAILURE',1,0))
  def test_nonzero_xcode_is_infra_and_never_downloads(self):
   calls=[]
   def runner(argv,remaining):

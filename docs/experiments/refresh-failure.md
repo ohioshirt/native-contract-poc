@@ -130,4 +130,4 @@ bash scripts/verify.sh "$PWD/reports/issue7"
 python3 -m unittest discover -s integration/tests -t .
 ```
 
-端末での受け入れは、Actions の `standalone-native-app-integration` で実行します。やり直すときは「Re-run all jobs」を使います。成果物の名前に実行回数が入るため、「Re-run failed jobs」では前の回の manifest が見つからず失敗します。
+端末での受け入れは、Actions の `standalone-native-app-integration` で実行します。macOS の runner が割り当てられず開始できなかったジョブは、ほかに失敗がなければ `rerun-unstarted-jobs` が自動でやり直します（最初の実行を含めて最大6回。ブランチに新しいコミットが入った後は行いません）。手動なら「Re-run failed jobs」を使います。いちど動いて失敗したジョブをやり直すときは「Re-run all jobs」を使います。「Re-run failed jobs」では前の失敗を隠さないよう、最後の集計が `INCONCLUSIVE` で失敗します。どこかの回で動いて失敗したジョブがある run は、自動ではやり直しません。
