@@ -36,7 +36,7 @@ def run_command(argv, remaining):
     return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
-def prepare(output, runner=run_command, timeout_seconds=600):
+def prepare(output, runner=run_command, timeout_seconds=600, pause=time.sleep):
     output = Path(output)
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError('timeout_seconds must be finite and positive')
@@ -76,6 +76,16 @@ def prepare(output, runner=run_command, timeout_seconds=600):
                 if attempt == 3:
                     raise
 
+    def download_runtime():
+        # Apple's catalog host is sometimes unreachable for a moment; the shared deadline still applies.
+        for attempt in range(1, 4):
+            try:
+                return invoke(['xcodebuild', '-downloadPlatform', 'iOS', '-buildVersion', '18.2'])
+            except RuntimeError:
+                if attempt == 3 or deadline - time.monotonic() <= 20:
+                    raise
+                pause(20)
+
     try:
         version = xcode_version()
         if version.splitlines()[0:1] != ['Xcode 16.2']:
@@ -89,7 +99,7 @@ def prepare(output, runner=run_command, timeout_seconds=600):
 
         runtime = inspect_runtime()
         if runtime is None:
-            invoke(['xcodebuild', '-downloadPlatform', 'iOS', '-buildVersion', '18.2'])
+            download_runtime()
             runtime = inspect_runtime()
         if runtime is None:
             raise RuntimeError('exact available iOS 18.2 runtime is absent after acquisition')
