@@ -147,7 +147,7 @@ class ProtocolConfigurationTests(unittest.TestCase):
         self.assertEqual(workflow.count('path: |\n            ${{ env.NATIVE_CONTRACT_OUTPUT_ROOT }}/'), 2)
         self.assertEqual(workflow.count("include-hidden-files: true"), 2)
         self.assertEqual(
-            workflow.count("NATIVE_CONTRACT_OUTPUT_ROOT: reports/standalone/attempts/ci-${{ github.run_id }}-${{ github.run_attempt }}-manifest"),
+            workflow.count("NATIVE_CONTRACT_OUTPUT_ROOT: reports/standalone/attempts/ci-${{ github.run_id }}-${{ needs.evaluator-and-freeze.outputs.attempt }}-manifest"),
             2,
         )
         device_bootstrap = (ROOT / "integration" / "ci_devices.py").read_text()

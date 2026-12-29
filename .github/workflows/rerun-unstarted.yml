@@ -1,0 +1,33 @@
+name: rerun-unstarted-jobs
+
+# GitHub cancels a macOS job that gets no hosted runner in about 15 minutes. This
+# reruns such jobs, and only when nothing that did run has failed.
+on:
+  workflow_run:
+    workflows: [standalone-native-app-integration, native-contract-verify]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Rerun jobs that never got a runner
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.id == github.repository_id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # rerun failed jobs
+      checks: read # the reason a job ended is an annotation
+      contents: read
+    steps:
+      # The default checkout here is the default branch, not the commit under test.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Rerun if missing runners are the only failure
+        run: python3 scripts/rerun-unstarted-jobs.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
