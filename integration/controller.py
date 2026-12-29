@@ -2775,6 +2775,26 @@ def xctest_failures(runner_output, limit=5):
     return errors[:limit] + [line for line in lines[-15:] if line not in errors[:limit]]
 
 
+def _ios_runner_never_started(result, runner_output, run, process_id, *, deadline):
+    """Whether XCTest gave up on the simulator before any test, and so the app, could begin."""
+    if result["exitCode"] == 0 or result["timedOut"]:
+        return False
+    text = "".join((Path(runner_output) / name).read_text(errors="replace") for name in ("stdout.log", "stderr.log"))
+    if "The test runner failed to initialize for UI testing." not in text:
+        return False
+    if any(marker in text for marker in ("Test Suite '", "Test Case '", _IOS_STATUS_PREFIX)):
+        return False
+    try:
+        server_events, _ = run.events(timeout=min(5, _remaining_seconds(deadline)))
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return not any(
+        event.get("processInstanceId") == process_id
+        or str(event.get("requestTag")).startswith(process_id + ":refresh:")
+        for event in server_events
+    )
+
+
 def _copy_ios_process_artifacts(device, process_id, ordinal, scenario_id, case_root, *, command_runner=subprocess.run,
                                 ios_container=None):
     attempt_id = process_id.split("/", 1)[0]
@@ -3166,6 +3186,7 @@ def _run_case(
     terminated_process_ids = set()
     artifact_paths = []
     runner_results = []
+    runner_start_failures = []
     lifecycle_results = []
     screenshot_rows = []
     case_started = time.monotonic()
@@ -3232,12 +3253,13 @@ def _run_case(
                     expected_process_instance_id=process_id,
                 )
             else:
+                result_bundle = case_root / "runner" / f"p{ordinal}.xcresult"
                 argv = [
                     "/usr/bin/xcodebuild", "test-without-building",
                     "-xctestrun", app_paths["xctestrunPath"],
                     "-destination", f"id={device}",
                     "-parallel-testing-enabled", "NO",
-                    "-resultBundlePath", str(case_root / "runner" / f"p{ordinal}.xcresult"),
+                    "-resultBundlePath", str(result_bundle),
                     "-only-testing:NativeContractDemoUITests/ScenarioUITests/testXcodeForwardsFrozenRunnerEnvironment",
                     "-only-testing:NativeContractDemoUITests/ScenarioUITests/testFrozenScenarioHarness",
                 ]
@@ -3282,6 +3304,28 @@ def _run_case(
                     status_parser=parser.feed if platform == "android" else parser,
                     on_status=status_bridge,
                 )
+                if platform == "ios" and _ios_runner_never_started(
+                    runner_result, runner_output, run, process_id, deadline=deadline
+                ):
+                    # Slow hosted simulators do this now and then. No test ran, so one more
+                    # launch hides no result; the failed one stays in the case report.
+                    runner_start_failures.append(runner_result)
+                    progress.event("launch-runner-retry", scenario=scenario_id, variant=variant_id, launch=ordinal,
+                                   seconds=time.monotonic() - runner_started,
+                                   detail="the test runner failed to initialize for UI testing")
+                    runner_output = case_root / "runner" / f"p{ordinal}-retry"
+                    result_bundle = case_root / "runner" / f"p{ordinal}-retry.xcresult"
+                    argv[argv.index("-resultBundlePath") + 1] = str(result_bundle)
+                    runner_started = time.monotonic()
+                    runner_result = run_streaming_command(
+                        argv,
+                        cwd=candidate,
+                        environment=environment,
+                        output_directory=runner_output,
+                        timeout_seconds=_remaining_seconds(deadline),
+                        status_parser=parser,
+                        on_status=status_bridge,
+                    )
                 runner_results.append(runner_result)
                 progress.event(
                     "launch-runner-end", scenario=scenario_id, variant=variant_id, launch=ordinal,
@@ -3313,12 +3357,12 @@ def _run_case(
                     screenshot_directory = case_root / scenario_id / f"p{ordinal}" / "screenshots"
                     attachment_result = run_streaming_command(
                         xcresult_export_attachments_argv(
-                            case_root / "runner" / f"p{ordinal}.xcresult",
+                            result_bundle,
                             screenshot_directory,
                         ),
                         cwd=candidate,
                         environment=os.environ.copy(),
-                        output_directory=case_root / "runner" / f"p{ordinal}" / "attachment-export",
+                        output_directory=runner_output / "attachment-export",
                         timeout_seconds=_remaining_seconds(deadline),
                     )
                     if attachment_result["exitCode"] != 0 or attachment_result["timedOut"]:
@@ -3396,6 +3440,7 @@ def _run_case(
             "missingObservations": [],
             "detail": infra_detail,
             "runnerCommands": runner_results,
+            "runnerStartFailures": runner_start_failures,
             "lifecycleCommands": lifecycle_results,
         }, None, screenshot_rows
 
@@ -3436,6 +3481,7 @@ def _run_case(
         "tracePath": str(trace_path),
         "reportPath": str(report_path),
         "runnerCommands": runner_results,
+        "runnerStartFailures": runner_start_failures,
         "lifecycleCommands": lifecycle_results,
         "requiredControllerEndMarkers": sorted(status_bridge.end_seen),
         "serverEvents": server_events,
